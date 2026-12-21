@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Install the Tela engine (tela.dll + CUDA runtime deps) into this node's folder.
+
+Usage (from this folder, with the same Python ComfyUI uses):
+
+    python install.py                 # copy from a local Tela install if present, else download
+    python install.py --download      # download the latest GitHub release (cu134 by default)
+    python install.py --cuda cu128    # download the CUDA 12.8 build instead
+    python install.py --source DIR    # copy DLLs from an explicit folder (e.g. a Tela install)
+    python install.py --dest DIR      # install somewhere else (default: <node>/bin)
+    python install.py --force         # overwrite an existing install
+
+The engine lands in ``bin/`` next to this script; ``tela_binding.py`` looks
+there first. Only the DLLs the C ABI needs are copied (tela.dll, the w4a4
+runtime if present, cublasLt/cudart). Afterwards the DLL is loaded once to
+verify ABI v5 and report its sizes.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+PACK_DIR = Path(__file__).resolve().parent
+DEFAULT_DEST = PACK_DIR / "bin"
+RELEASE_API = "https://api.github.com/repos/sfumato-ai/tela/releases/latest"
+EXPECTED_ABI = 5
+DLL_PREFIXES = ("tela", "libtela_w4a4", "cublasLt", "cudart")
+
+
+def log(msg: str) -> None:
+    print(f"[tela-install] {msg}", flush=True)
+
+
+def is_engine_dll(name: str) -> bool:
+    return name.endswith(".dll") and any(name.startswith(p) for p in DLL_PREFIXES)
+
+
+def collect_dlls(src_dir: Path) -> list[Path]:
+    return sorted(p for p in src_dir.rglob("*.dll") if is_engine_dll(p.name))
+
+
+def copy_dlls(src_dir: Path, dest: Path) -> list[Path]:
+    dest.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for dll in collect_dlls(src_dir):
+        target = dest / dll.name
+        shutil.copy2(dll, target)
+        copied.append(target)
+        log(f"copied {dll.name} ({dll.stat().st_size / 1e6:.1f} MB)")
+    return copied
+
+
+def local_install_dirs() -> list[Path]:
+    dirs = []
+    env_bin = os.environ.get("TELA_BIN", "").strip()
+    if env_bin:
+        dirs.append(Path(env_bin))
+    env_dll = os.environ.get("TELA_DLL", "").strip()
+    if env_dll:
+        dirs.append(Path(env_dll).parent)
+    home = Path.home()
+    dirs += [
+        home / "AppData" / "Local" / "tela" / "bin",
+        home / ".tela" / "bin",
+        Path("C:/Users/yezho/AppData/Local/tela/bin"),
+    ]
+    return [d for d in dirs if d.is_dir() and (d / "tela.dll").is_file()]
+
+
+def http_get_json(url: str) -> dict:
+    req = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-TelaEngine-install"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return json.load(resp)
+
+
+def http_download(url: str, dest: Path) -> Path:
+    req = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-TelaEngine-install"})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if total:
+                log(f"downloaded {done / 1e6:.0f} / {total / 1e6:.0f} MB")
+    return dest
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_release(cuda: str, dest: Path) -> list[Path]:
+    log(f"querying latest Tela release ({RELEASE_API})")
+    rel = http_get_json(RELEASE_API)
+    tag = rel.get("tag_name", "?")
+    want = f"tela-windows-x86_64-{cuda}.zip"
+    asset = next((a for a in rel.get("assets", []) if a.get("name") == want), None)
+    if asset is None:
+        available = [a.get("name") for a in rel.get("assets", [])]
+        raise SystemExit(f"asset {want} not found in release {tag}; assets: {available}")
+    log(f"release {tag}: downloading {want} ({asset.get('size', 0) / 1e6:.0f} MB)")
+    with tempfile.TemporaryDirectory(prefix="tela-install-") as td:
+        tmp = Path(td)
+        archive = http_download(asset["browser_download_url"], tmp / want)
+        digest = asset.get("digest", "")
+        if digest.startswith("sha256:"):
+            actual = sha256_of(archive)
+            if actual != digest.split(":", 1)[1]:
+                raise SystemExit(f"SHA256 mismatch for {want}: got {actual}, expected {digest}")
+            log("sha256 verified")
+        log("extracting...")
+        with zipfile.ZipFile(archive) as zf:
+            zf.extractall(tmp / "extracted")
+        return copy_dlls(tmp / "extracted", dest)
+
+
+def verify(dest: Path) -> None:
+    dll = dest / "tela.dll"
+    if not dll.is_file():
+        raise SystemExit(f"verification failed: {dll} missing")
+    bin_dir = str(dest)
+    try:
+        os.add_dll_directory(bin_dir)
+    except (AttributeError, OSError):
+        pass
+    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+    lib = ctypes.CDLL(str(dll))
+    abi = lib.tela_abi_version()
+    sizes = {
+        "inputs": lib.tela_inputs_bytes(),
+        "outputs": lib.tela_outputs_bytes(),
+        "progress_event": lib.tela_progress_event_bytes(),
+    }
+    log(f"verified {dll.name}: ABI v{abi}, struct sizes {sizes}")
+    if abi != EXPECTED_ABI:
+        raise SystemExit(f"ABI mismatch: engine reports v{abi}, this node expects v{EXPECTED_ABI}")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Install the Tela engine into this ComfyUI node's bin/ folder.")
+    ap.add_argument("--dest", default=str(DEFAULT_DEST), help="install folder (default: <node>/bin)")
+    ap.add_argument("--source", default="", help="copy DLLs from this existing Tela install folder")
+    ap.add_argument("--download", action="store_true", help="force downloading the latest GitHub release")
+    ap.add_argument("--cuda", choices=["cu134", "cu128"], default="cu134", help="CUDA build to download")
+    ap.add_argument("--force", action="store_true", help="overwrite an existing install")
+    args = ap.parse_args(argv)
+
+    dest = Path(args.dest)
+    if (dest / "tela.dll").is_file() and not args.force and not args.download and not args.source:
+        log(f"already installed at {dest} (use --force to reinstall)")
+        verify(dest)
+        return 0
+
+    if args.source:
+        src = Path(args.source)
+        if not (src / "tela.dll").is_file() and not collect_dlls(src):
+            raise SystemExit(f"no Tela DLLs found under {src}")
+        log(f"copying engine DLLs from {src}")
+        copy_dlls(src, dest)
+    elif args.download:
+        download_release(args.cuda, dest)
+    else:
+        locals_found = local_install_dirs()
+        if locals_found:
+            log(f"copying engine DLLs from local install {locals_found[0]}")
+            copy_dlls(locals_found[0], dest)
+        else:
+            download_release(args.cuda, dest)
+
+    verify(dest)
+    log(f"done. Engine installed to {dest}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

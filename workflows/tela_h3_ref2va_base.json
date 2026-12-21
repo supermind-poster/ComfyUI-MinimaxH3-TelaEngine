@@ -1,0 +1,942 @@
+{
+  "last_node_id": 15,
+  "last_link_id": 15,
+  "nodes": [
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [
+        60,
+        170
+      ],
+      "size": [
+        330,
+        106
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "type",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "type"
+          }
+        },
+        {
+          "name": "device",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "device"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "minimax",
+        "default"
+      ]
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [
+        60,
+        300
+      ],
+      "size": [
+        330,
+        58
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            4,
+            11
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_video_vae_fp16.safetensors"
+      ]
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        60,
+        380
+      ],
+      "size": [
+        330,
+        58
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            5,
+            12
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_audio_vae_fp32.safetensors"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "LoadImage",
+      "pos": [
+        60,
+        470
+      ],
+      "size": [
+        330,
+        314
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "image"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "ref1.png",
+        "image"
+      ]
+    },
+    {
+      "id": 13,
+      "type": "TelaH3LoadDiffusion",
+      "pos": [
+        430,
+        60
+      ],
+      "size": [
+        360,
+        430
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "quant",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "quant"
+          }
+        },
+        {
+          "name": "text_quant",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "text_quant"
+          }
+        },
+        {
+          "name": "spark",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "spark"
+          }
+        },
+        {
+          "name": "spark_topk",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "spark_topk"
+          }
+        },
+        {
+          "name": "spark_warmup",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "spark_warmup"
+          }
+        },
+        {
+          "name": "spectral",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "spectral"
+          }
+        },
+        {
+          "name": "qkv_chunk",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "qkv_chunk"
+          }
+        },
+        {
+          "name": "swiglu_quant",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "swiglu_quant"
+          }
+        },
+        {
+          "name": "cuda_graph",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "cuda_graph"
+          }
+        },
+        {
+          "name": "step_cache",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "step_cache"
+          }
+        },
+        {
+          "name": "vram_budget",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "vram_budget"
+          }
+        },
+        {
+          "name": "extra_options",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "extra_options"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TelaH3LoadDiffusion"
+      },
+      "widgets_values": [
+        "video/minimax_h3_hybrid_fl2va_ref2va_DopeRef_pruned_int8_convrot.safetensors",
+        "dit=int8",
+        "int8",
+        "on",
+        0.2,
+        0.2,
+        "off",
+        "auto",
+        "on",
+        "off",
+        "off",
+        "",
+        ""
+      ]
+    },
+    {
+      "id": 14,
+      "type": "TelaH3LoadLoraStack",
+      "pos": [
+        850,
+        60
+      ],
+      "size": [
+        360,
+        170
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 1
+        },
+        {
+          "name": "loras",
+          "type": "COMFY_DYNAMICGROUP_V3",
+          "link": null,
+          "widget": {
+            "name": "loras"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TelaH3LoadLoraStack"
+      },
+      "widgets_values": [
+        [
+          {
+            "lora_name": "minimax_h3_ref2v_turbo_fusion_8step_v1.0_lite_r32_comfyui.safetensors",
+            "strength": 1.0,
+            "enabled": true
+          }
+        ]
+      ]
+    },
+    {
+      "id": 6,
+      "type": "MiniMaxH3ReferenceToVideo",
+      "pos": [
+        430,
+        540
+      ],
+      "size": [
+        450,
+        330
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 3
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 4
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 5
+        },
+        {
+          "name": "ref_images.ref_image_0",
+          "type": "IMAGE",
+          "link": 6,
+          "label": "ref_image_0",
+          "shape": 7
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "prompt"
+          }
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "length",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "length"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            7
+          ]
+        },
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            8
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "MiniMaxH3ReferenceToVideo"
+      },
+      "widgets_values": [
+        "The subject from <Picture 1> walks toward the camera through a rainy neon-lit street at night, photorealistic, natural motion, wet pavement reflections. Audio: rain ambience and soft footsteps matching the walking pace.",
+        1344,
+        768,
+        124,
+        "match"
+      ]
+    },
+    {
+      "id": 15,
+      "type": "TelaH3Sampler",
+      "pos": [
+        1300,
+        60
+      ],
+      "size": [
+        370,
+        340
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 2
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 7
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": null
+        },
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": 8,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "sampler_name"
+          }
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "scheduler"
+          }
+        },
+        {
+          "name": "sigmas",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "sigmas"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "video_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "video_shift"
+          }
+        },
+        {
+          "name": "audio_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_shift"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            9,
+            10
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TelaH3Sampler"
+      },
+      "widgets_values": [
+        42,
+        "euler",
+        "simple",
+        "",
+        8,
+        12.0,
+        3.0
+      ]
+    },
+    {
+      "id": 8,
+      "type": "VAEDecode",
+      "pos": [
+        1720,
+        60
+      ],
+      "size": [
+        210,
+        46
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 9
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            13
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 9,
+      "type": "VAEDecodeAudio",
+      "pos": [
+        1720,
+        200
+      ],
+      "size": [
+        240,
+        46
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 10
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 12
+        }
+      ],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            14
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecodeAudio"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 10,
+      "type": "CreateVideo",
+      "pos": [
+        1720,
+        320
+      ],
+      "size": [
+        300,
+        130
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 13
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 14
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "fps"
+          }
+        },
+        {
+          "name": "bit_depth",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "bit_depth"
+          }
+        },
+        {
+          "name": "color_space",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "color_space"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VIDEO",
+          "type": "VIDEO",
+          "links": [
+            15
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CreateVideo"
+      },
+      "widgets_values": [
+        24,
+        8,
+        "sRGB"
+      ]
+    },
+    {
+      "id": 11,
+      "type": "SaveVideo",
+      "pos": [
+        2080,
+        320
+      ],
+      "size": [
+        330,
+        150
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "link": 15
+        }
+      ],
+      "outputs": [
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveVideo"
+      },
+      "widgets_values": [
+        "video/tela_h3_ref2va",
+        {
+          "format": "mp4",
+          "codec": "auto"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "Note",
+      "pos": [
+        60,
+        820
+      ],
+      "size": [
+        700,
+        230
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "Note"
+      },
+      "widgets_values": [
+        "Tela H3 Ref2VA (base workflow, 3 Tela nodes)\n\nChain: Tela H3 Load Diffusion (checkpoint dropdown from diffusion_models + optimisations) -> Tela H3 Load LoRA Stack (LoRA rows: name / strength / enabled) -> Tela H3 Sampler (seed/steps/scheduler) -> native VAEDecode + VAEDecodeAudio -> CreateVideo -> SaveVideo.\n\n1) LoadImage: replace ref1.png (<Picture 1>). Optional LoadAudio -> ref_audios.ref_audio_0 (<Audio 1>).\n2) No env vars needed: the sampler passes ComfyUI's models root to Tela automatically (models=). Checkpoints come from the diffusion_models dropdown on the Load Diffusion node.\n3) Standard ComfyUI LoRA nodes do NOT affect Tela — use the LoRA Stack node (same name/strength/enabled rows).\n4) Sampler: scheduler picks the sigma schedule (same list as ComfyUI BasicScheduler + manual); sampler_name is the Tela denoising sampler. MiniMax H3 has no CFG knob, so there is no cfg widget.\n5) quant_norm/attn_gate/mlp_gate/pdl are automatic engine fusions — no toggles exist for them."
+      ]
+    }
+  ],
+  "links": [
+    [
+      1,
+      13,
+      0,
+      14,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      2,
+      14,
+      0,
+      15,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      3,
+      2,
+      0,
+      6,
+      0,
+      "CLIP"
+    ],
+    [
+      4,
+      3,
+      0,
+      6,
+      1,
+      "VAE"
+    ],
+    [
+      5,
+      4,
+      0,
+      6,
+      2,
+      "VAE"
+    ],
+    [
+      6,
+      5,
+      0,
+      6,
+      3,
+      "IMAGE"
+    ],
+    [
+      7,
+      6,
+      0,
+      15,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      8,
+      6,
+      1,
+      15,
+      3,
+      "LATENT"
+    ],
+    [
+      9,
+      15,
+      0,
+      8,
+      0,
+      "LATENT"
+    ],
+    [
+      10,
+      15,
+      0,
+      9,
+      0,
+      "LATENT"
+    ],
+    [
+      11,
+      3,
+      0,
+      8,
+      1,
+      "VAE"
+    ],
+    [
+      12,
+      4,
+      0,
+      9,
+      1,
+      "VAE"
+    ],
+    [
+      13,
+      8,
+      0,
+      10,
+      0,
+      "IMAGE"
+    ],
+    [
+      14,
+      9,
+      0,
+      10,
+      1,
+      "AUDIO"
+    ],
+    [
+      15,
+      10,
+      0,
+      11,
+      0,
+      "VIDEO"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.8,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}
