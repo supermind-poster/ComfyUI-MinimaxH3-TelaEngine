@@ -1,0 +1,7 @@
+# Engine binaries installed by install.py (large, downloaded — not source).
+bin/
+
+# Python bytecode
+__pycache__/
+*.pyc
+*.pyo

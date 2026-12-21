@@ -1,0 +1,1799 @@
+"""ComfyUI-TelaEngine nodes — MiniMax H3 through the Tela C++/CUDA engine in-process.
+
+Nodes, mirroring the native workflow shape:
+
+  * ``TelaH3LoadDiffusion`` — DIFFUSION MODEL loader/config: checkpoint + all
+    engine optimisation options (quant, Spark, Spectral, qkv-chunk,
+    swiglu-quant, cuda-graph, step-cache, vram-budget, raw extra_options).
+    Outputs an opaque ``TELA_CONFIG`` value.
+  * ``TelaH3LoadLoraStack`` — LoRA stack for Tela: appends (file, strength)
+    LoRA entries to the config. Standard ComfyUI ``LoraLoaderModelOnly``
+    nodes do NOT affect Tela (they only patch ComfyUI's own weights) — use
+    this node instead.
+  * ``TelaH3Sampler`` — the sampler face only (KSampler replacement): takes
+    the config + conditioning + AV latent, synthesizes a Tela DiT request,
+    runs the full Tela DiT with ``decode=off``, returns the denoised AV
+    latent for the native ``VAEDecode``. Multi-clip joint conditioning
+    windows per clip automatically; otherwise Tela's built-in windowing
+    applies inside the engine.
+  * ``TelaH3Preview`` — TAEH3 live preview source for the sampler (128px
+    progress thumbs + an animated GIF per step).
+  * ``TelaH3RefinerEncode`` — OBVPM 2K IC refine encode (upscale + per-clip
+    in-context references + joint table).
+  * ``TelaSamplerSelector`` / ``TelaSchedulerSelector`` — plain COMBO name
+    pickers for the sampler's ``sampler_name`` / ``scheduler`` inputs.
+  * ``TelaH3LatentInfo`` — H3 latent geometry readout (frames/size/MP).
+
+Note on [tela:perf] items that are NOT options: ``quant_norm``, ``attn_gate``,
+``mlp_gate`` and ``pdl`` are automatic kernel fusions the engine enables when
+the active quant path/GPU supports them (they appear in the perf log). There
+are no CLI toggles for them, so they are deliberately not exposed as widgets —
+passing them would fail with "unknown option".
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+from io import BytesIO
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import torch
+
+import folder_paths
+from comfy_api.latest import io
+from comfy_api.latest._io import _DynamicGroup
+from comfy.nested_tensor import NestedTensor
+from comfy.utils import ProgressBar
+from PIL import Image
+
+from . import tela_binding
+from .tela_binding import (
+    STAGE_BLOCK,
+    STAGE_DECODE_DONE,
+    STAGE_DONE,
+    STAGE_ENCODE_DONE,
+    STAGE_SAMPLE_START,
+    STAGE_STEP_X0,
+    TelaError,
+    TelaInputs,
+    get_engine,
+)
+from .tela_request import (
+    SAMPLER_NAMES,
+    RequestSynthError,
+    _expand_audio_mask,
+    _expand_video_mask,
+    pixel_frame_count,
+    synthesize_request,
+    write_request,
+)
+
+logger = logging.getLogger(__name__)
+
+CATEGORY = "tela"
+
+
+def _say(msg: str) -> None:
+    """One-line diagnostic print to the terminal (used by the sampler and progress handler)."""
+    try:
+        print(f"[tela] {msg}", flush=True)
+    except Exception:
+        pass
+SPATIAL_DOWNSCALE = 16
+AUDIO_FRAME_RESCALE = 5.0 / 3.0
+FRAMES_PER_TOKEN = (1, 4, 4, 4, 4)
+LATENT_CH = 24
+AUDIO_CH = 32
+AUDIO_STREAMS = 2
+TELA_CONFIG_TYPE = "TELA_CONFIG"
+TELA_PREVIEW_TYPE = "TELA_PREVIEW"
+
+# The engine's TAEH3 decoder pack (sfumato-ai/TAEH3 on HuggingFace, ~10 MB).
+TAEH3_REPO = "https://huggingface.co/sfumato-ai/TAEH3"
+TAEH3_FILENAME = "taeh3_decoder_int8.safetensors"
+TAEH3_HF_URL = TAEH3_REPO + "/resolve/main/" + TAEH3_FILENAME
+
+
+def _tae_files():
+    """(name, path) for every .safetensors in the vae_approx + vae folders."""
+    out, seen = [], set()
+    for key in ("vae_approx", "vae"):
+        try:
+            dirs = folder_paths.get_folder_paths(key) or []
+        except Exception:
+            dirs = []
+        for d in dirs:
+            p = Path(d)
+            if not p.is_dir():
+                continue
+            for f in sorted(p.glob("*.safetensors")):
+                if str(f) not in seen:
+                    seen.add(str(f))
+                    out.append((f.name, str(f)))
+    return out
+
+
+def _is_taeh3_file(path: str) -> bool:
+    """Python mirror of the engine's is_taeh3_file / is_valid_tae_weight: the three
+    decoder weights, each rank-4 [k, c, ...] — float dtype, or I8 with an F32
+    ``<name>_scale`` of shape [k]."""
+    try:
+        import json as _json
+        import struct as _struct
+        with open(path, "rb") as f:
+            n = _struct.unpack("<Q", f.read(8))[0]
+            header = _json.loads(f.read(n))
+
+        def valid(name, k, c):
+            e = header.get(name)
+            if not isinstance(e, dict):
+                return False
+            shape = e.get("shape") or []
+            if len(shape) != 4 or shape[0] != k or shape[1] != c:
+                return False
+            dtype = e.get("dtype")
+            if dtype in ("F16", "BF16", "F32", "F64"):
+                return True
+            if dtype != "I8":
+                return False
+            se = header.get(name + "_scale")
+            return (isinstance(se, dict) and se.get("dtype") == "F32"
+                    and list(se.get("shape") or []) == [k])
+
+        return (valid("decoder.1.weight", 256, 24)
+                and valid("decoder.22.weight", 12, 64)
+                and valid("decoder.13.conv.weight", 256, 128))
+    except Exception:
+        return False
+
+
+def _vae_approx_dir() -> str:
+    """First existing vae_approx folder (download target), or ''."""
+    try:
+        dirs = folder_paths.get_folder_paths("vae_approx") or []
+    except Exception:
+        dirs = []
+    for d in dirs:
+        if Path(d).is_dir():
+            return str(d)
+    return ""
+
+
+def _download_taeh3(dest_dir: str) -> str:
+    """Download the engine TAEH3 decoder pack into ``dest_dir`` and validate it.
+
+    Streams to a ``.part`` file and atomically replaces the target, so a failed
+    or interrupted download never leaves a broken file behind. Returns the path."""
+    import urllib.request
+
+    dest = Path(dest_dir) / TAEH3_FILENAME
+    tmp = dest.with_suffix(".safetensors.part")
+    _say(f"downloading TAEH3 decoder: {TAEH3_HF_URL} -> {dest}")
+    try:
+        with urllib.request.urlopen(TAEH3_HF_URL, timeout=120) as resp, open(tmp, "wb") as f:
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+    except Exception as exc:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise TelaError(
+            f"TAEH3 download failed ({exc}). Download {TAEH3_FILENAME} manually from "
+            f"{TAEH3_REPO} into {dest_dir}."
+        ) from exc
+    if not _is_taeh3_file(str(tmp)):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise TelaError(
+            f"the downloaded file is not a valid TAEH3 decoder (expected {TAEH3_FILENAME} "
+            f"from {TAEH3_REPO}); removed it. Download it manually into {dest_dir}."
+        )
+    os.replace(tmp, dest)
+    _say(f"TAEH3 decoder ready: {dest}")
+    return str(dest)
+
+
+class TelaH3Preview(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        # TAEH3 only: 'auto', 'off', the canonical decoder name, and every
+        # *validated* TAEH3 file in vae_approx/vae. ComfyUI-format taeh3 files
+        # fail validation and never appear here.
+        options = ["auto", "off", TAEH3_FILENAME]
+        for name, path in _tae_files():
+            if name not in options and _is_taeh3_file(path):
+                options.append(name)
+        return io.Schema(
+            node_id="TelaH3Preview",
+            display_name="Tela H3 Preview",
+            category=CATEGORY,
+            description=(
+                "TAEH3 preview for the Tela sampler: pick the TAEH3 decoder and wire it into "
+                "the sampler's preview input. Each sampling step, the decoded frames play "
+                "as a live animation in the sampler's progress preview (128px). "
+                "'auto' takes the first valid "
+                f"TAEH3 in vae_approx/vae ({TAEH3_FILENAME} preferred); 'off' disables "
+                "preview. If no decoder is found and auto_download_if_missing is on, the "
+                f"node downloads {TAEH3_FILENAME} from {TAEH3_REPO} into vae_approx. Only "
+                "real TAEH3 files are listed (ComfyUI-format taeh3 files are rejected by "
+                "the engine). Leaving the sampler's preview input unconnected (or "
+                "bypassing/muting this node) means preview off."
+            ),
+            inputs=[
+                io.Combo.Input("tae", options=options, default="auto",
+                               tooltip=f"TAEH3 decoder source. 'auto' = first valid TAEH3 in vae_approx/vae ({TAEH3_FILENAME} preferred). A listed file is used as-is. Missing decoder + auto_download_if_missing on = download from {TAEH3_REPO}."),
+                io.Float.Input("fps", default=4.0, min=0.0, max=24.0, step=1.0,
+                               tooltip="Preview/GIF playback fps (0 = engine default). Ignored for 'off'."),
+                io.Boolean.Input("auto_download_if_missing", default=True,
+                                 tooltip=f"On: if no valid TAEH3 decoder is found, download {TAEH3_FILENAME} (~10 MB) from {TAEH3_REPO} into vae_approx and use it."),
+            ],
+            outputs=[io.Custom(TELA_PREVIEW_TYPE).Output()],
+        )
+
+    @classmethod
+    def execute(cls, tae: str, fps: float, auto_download_if_missing: bool = True):
+        if tae == "off":
+            opt = "preview=off"
+        else:
+            path = None
+            files = _tae_files()
+            if tae == "auto":
+                # canonical decoder first, then any other valid TAEH3
+                path = next((p for name, p in files
+                             if name == TAEH3_FILENAME and _is_taeh3_file(p)), None)
+                if path is None:
+                    path = next((p for name, p in files if _is_taeh3_file(p)), None)
+            else:
+                found = next((p for name, p in files if name == tae), None)
+                if found is not None and _is_taeh3_file(found):
+                    path = found
+            if path is None:
+                if not auto_download_if_missing:
+                    raise TelaError(
+                        "no valid TAEH3 decoder found in the vae_approx/vae folders. "
+                        "Enable auto_download_if_missing, or place "
+                        f"{TAEH3_FILENAME} (from {TAEH3_REPO}) into models/vae_approx. "
+                        "ComfyUI-format taeh3 files are not TAEH3 and are ignored."
+                    )
+                dest_dir = _vae_approx_dir()
+                if not dest_dir:
+                    raise TelaError(
+                        "no vae_approx folder found to download the TAEH3 decoder into; "
+                        f"place {TAEH3_FILENAME} (from {TAEH3_REPO}) into models/vae_approx manually."
+                    )
+                path = _download_taeh3(dest_dir)
+            opt = f"preview={path}"
+        if float(fps) > 0 and tae != "off":
+            opt += f":fps={float(fps):g}"
+        return io.NodeOutput(opt)
+
+
+# --------------------------------------------------------------------------- #
+# progress / preview plumbing
+# --------------------------------------------------------------------------- #
+PREVIEW_GIF_MAX = 128
+
+
+def _downscale_preview_frames(frames):
+    """Downscale [N,H,W,3] preview frames to PREVIEW_GIF_MAX (kept in memory)."""
+    h, w = int(frames.shape[1]), int(frames.shape[2])
+    if max(h, w) <= PREVIEW_GIF_MAX:
+        return np.ascontiguousarray(frames)
+    scale = PREVIEW_GIF_MAX / max(h, w)
+    tw, th = max(1, round(w * scale)), max(1, round(h * scale))
+    out = []
+    for i in range(int(frames.shape[0])):
+        im = Image.fromarray(np.ascontiguousarray(frames[i])).resize((tw, th), Image.LANCZOS)
+        out.append(np.asarray(im))
+    return np.stack(out) if out else frames
+
+
+class _PreEncodedPreviewImage:
+    """PIL-image stand-in whose save() writes pre-encoded animation bytes.
+
+    ComfyUI's server encodes the preview tuple itself (single PIL frame,
+    image.save(format=...)) — a plain PIL Image can never carry an animation
+    through the progress channel. Pre-encode the animation here and let
+    save() replay the bytes verbatim (max_size=None also skips
+    ImageOps.contain, which would flatten the frames to one)."""
+
+    def __init__(self, data: bytes):
+        self._data = data
+
+    def save(self, fp, format=None, **kwargs):
+        fp.write(self._data)
+
+
+def _preview_animation(frames, fps):
+    """Encode [N,H,W,3] frames as (format, bytes) looping animation.
+
+    APNG preferred (correct image/png MIME on the metadata channel, graceful
+    still-frame on legacy clients); GIF fallback when Pillow lacks APNG save
+    or silently writes a single frame."""
+    fps_val = float(fps) if fps and float(fps) > 0 else 24.0
+    dur_ms = int(round(1000.0 / fps_val))
+    imgs = [Image.fromarray(np.ascontiguousarray(f)) for f in frames]
+    if len(imgs) == 1:
+        buf = BytesIO()
+        imgs[0].save(buf, format="PNG")
+        return "PNG", buf.getvalue()
+    try:
+        buf = BytesIO()
+        imgs[0].save(buf, format="PNG", save_all=True, append_images=imgs[1:],
+                     duration=dur_ms, loop=0, default_image=False)
+        data = buf.getvalue()
+        chk = Image.open(BytesIO(data))
+        if getattr(chk, "n_frames", 1) > 1:
+            return "PNG", data
+    except Exception:
+        pass
+    buf = BytesIO()
+    imgs[0].save(buf, format="GIF", save_all=True, append_images=imgs[1:], duration=dur_ms, loop=0)
+    return "GIF", buf.getvalue()
+
+
+def _make_progress_handler(total_steps: int, engine=None):
+    """Build a Tela progress handler.
+
+    Two channels:
+      * ComfyUI's ``ProgressBar`` drives the web-UI node bar (and the TAE preview
+        frame on STEP_X0 events, when a valid TAE model is loaded).
+      * A one-line-per-step ``[tela] step X/Y (Z%)`` print to the terminal, so
+        progress is visible even where the web bar / preview are not.
+
+    Progress granularity is step*blocks+block from BLOCK events; STEP_X0 events
+    carry the engine's TAE-decoded preview. When the engine exposes the full
+    multi-frame buffer, the step's (downscaled) frames are pre-encoded as a
+    looping animation (APNG/GIF) and sent live through the progress preview
+    via _PreEncodedPreviewImage — the server would otherwise encode a single
+    still PIL frame itself. Without the buffer, a single 128px JPEG thumbnail
+    from the event's mid frame is sent. Registering this handler also enables
+    the engine-side preview fetch. Handler exceptions are swallowed — a
+    broken UI hook must never crash the render thread.
+    """
+    pbar = ProgressBar(max(1, int(total_steps)))
+    state = {"last_step": -1, "announced": False, "gif_logged": False}
+
+    def _say(msg: str) -> None:
+        try:
+            print(f"[tela] {msg}", flush=True)
+        except Exception:
+            pass
+
+    def handler(ev: dict) -> None:
+        try:
+            stage = ev.get("stage")
+            steps = int(ev.get("steps") or total_steps or 1)
+            blocks = int(ev.get("blocks") or 0)
+            step = int(ev.get("step") or 0)
+            total = max(1, steps * blocks) if blocks > 0 else max(1, steps)
+            if stage == STAGE_SAMPLE_START or stage == STAGE_ENCODE_DONE:
+                if steps > 0:
+                    pbar.update_absolute(0, total)
+                if not state["announced"]:
+                    state["announced"] = True
+                    _say(f"rendering {steps} step(s) ...")
+            elif stage == STAGE_BLOCK:
+                value = step * blocks + int(ev.get("block") or 0)
+                pbar.update_absolute(min(value, total), total)
+            elif stage == STAGE_STEP_X0:
+                preview = None
+                # Preferred: live animation from the engine's full frame buffer
+                # (valid only during this callback; copy + downscale now). An
+                # older tela.dll without the symbol falls back to the still.
+                if engine is not None:
+                    try:
+                        frames, fps = engine.get_preview_frames()
+                        if frames is not None and len(frames):
+                            fmt, data = _preview_animation(_downscale_preview_frames(frames), fps)
+                            preview = (fmt, _PreEncodedPreviewImage(data), None)
+                            if not state["gif_logged"]:
+                                state["gif_logged"] = True
+                                _say("animated preview live in progress bar")
+                    except Exception:
+                        preview = None
+                if preview is None:
+                    rgb = ev.get("preview_rgb")
+                    if rgb is not None:
+                        try:
+                            img = Image.fromarray(np.ascontiguousarray(rgb))
+                            # Engine previews arrive at full decode resolution; cap the
+                            # longest side to the thumbnail size before encoding.
+                            if max(img.size) > 128:
+                                scale = 128.0 / max(img.size)
+                                img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+                            preview = ("JPEG", img, 128)
+                        except Exception:
+                            preview = None
+                value = (step + 1) * blocks if blocks > 0 else step + 1
+                pbar.update_absolute(min(value, total), total, preview)
+                done = step + 1
+                if done != state["last_step"]:
+                    state["last_step"] = done
+                    pct = 100 * done // max(1, steps)
+                    _say(f"step {done}/{steps} ({pct}%)")
+            elif stage == STAGE_DECODE_DONE or stage == STAGE_DONE:
+                pbar.update_absolute(total, total)
+        except Exception:
+            pass
+
+    return handler
+
+
+# --------------------------------------------------------------------------- #
+# shared AV-latent repack (tela outputs -> ComfyUI MiniMaxH3AV nested latent)
+# --------------------------------------------------------------------------- #
+def build_av_latent(outputs, width: int, height: int, engine) -> dict:
+    """Repack tela's video latent + audio latent into ComfyUI's MiniMaxH3AV nested latent."""
+    if not outputs.latent or outputs.latent_floats == 0:
+        raise TelaError("Tela returned no video latent (is decode=off set and the run successful?).")
+    latent_h = height // SPATIAL_DOWNSCALE
+    latent_w = width // SPATIAL_DOWNSCALE
+    per_frame = LATENT_CH * latent_h * latent_w
+    if per_frame <= 0 or outputs.latent_floats % per_frame != 0:
+        raise TelaError(f"cannot infer video latent grid from {outputs.latent_floats} floats at {width}x{height}")
+    latent_t = outputs.latent_floats // per_frame
+    video_np = (tela_binding.c_float * outputs.latent_floats).from_address(outputs.latent)
+    video = torch.from_numpy(np.array(video_np, dtype=np.float32)).reshape(LATENT_CH, latent_t, latent_h, latent_w)
+    video = video.unsqueeze(0)  # [1, 24, T, H, W]
+
+    audio = None
+    audio_np, _ = engine.get_audio_latent()
+    if audio_np is not None:
+        audio = torch.from_numpy(audio_np)
+        if audio.ndim == 3:            # [32, 2, T_a]
+            audio = audio.unsqueeze(0)
+        audio = audio.to(torch.float32)
+    if audio is None:
+        frame_count = sum(FRAMES_PER_TOKEN[i % len(FRAMES_PER_TOKEN)] for i in range(latent_t))
+        audio_t = round(frame_count * AUDIO_FRAME_RESCALE)
+        audio = torch.zeros(1, AUDIO_CH, AUDIO_STREAMS, audio_t, dtype=torch.float32)
+
+    return {"samples": NestedTensor((video, audio))}
+
+
+def _comfy_models_root() -> str:
+    """ComfyUI's models root (parent of diffusion_models/), for Tela's models= option.
+
+    Returns "" when COMFYUI_MODELS/TELA_MODELS is set (Tela finds roots itself
+    and keeps its HF-cache fallback) or when no diffusion_models dir is known.
+    """
+    if os.environ.get("COMFYUI_MODELS", "").strip() or os.environ.get("TELA_MODELS", "").strip():
+        return ""
+    try:
+        dirs = folder_paths.get_folder_paths("diffusion_models")
+    except Exception:
+        return ""
+    for d in dirs or []:
+        p = Path(d)
+        if p.name == "diffusion_models" and p.is_dir():
+            return str(p.parent)
+    return ""
+
+
+_PREQUANT_CACHE: dict[str, tuple[int, int, bool]] = {}
+
+
+def _checkpoint_is_prequantized(path: str) -> bool:
+    """True if the checkpoint file holds pre-quantized (W4A4/NVFP4) block tensors.
+
+    The engine rejects fold-LoRAs on such self-contained checkpoints
+    (validate_quantized_checkpoint in dit_weights.cpp): they must be applied as
+    ``:branch`` instead. Mirrors the engine's own probe (detect_block_prefix):
+    ``blocks.0.attn.qkv_proj.q_weight`` for W4A4, and ``.weight`` +
+    ``.weight_scale`` + ``.weight_scale_2`` for NVFP4, tried under both
+    ``model.diffusion_model.`` and the bare root. Only the safetensors header
+    is read, so the check is fast.
+    """
+    if not path:
+        return False
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return False
+        stat = p.stat()
+        cached = _PREQUANT_CACHE.get(path)
+        if cached and cached[0] == int(stat.st_mtime_ns) and cached[1] == stat.st_size:
+            return cached[2]
+        result = False
+        with p.open("rb") as f:
+            n = int.from_bytes(f.read(8), "little")
+            if 0 < n <= 128 * 1024 * 1024:
+                header = json.loads(f.read(n))
+                for root in ("model.diffusion_model.", ""):
+                    probe = root + "blocks.0.attn.qkv_proj"
+                    if probe + ".q_weight" in header:
+                        result = True
+                        break
+                    if probe + ".weight" in header and probe + ".weight_scale" in header \
+                            and probe + ".weight_scale_2" in header:
+                        result = True
+                        break
+        _PREQUANT_CACHE[path] = (int(stat.st_mtime_ns), stat.st_size, result)
+        return result
+    except Exception:
+        return False
+
+
+def _options_from_config(config: dict, steps: int) -> list[str]:
+    """Assemble the tela_open/tela_set option list for a sampler run.
+
+    ``reset=on`` goes first: tela_set merges options into the previous run's
+    set (engine.cpp parse_with_auto_preset), so a toggle such as
+    step-cache=off or an emptied LoRA stack would otherwise silently inherit
+    the last run's values. Resetting makes every run self-contained.
+
+    Unless the user set models= via extra_options (or env roots are in play),
+    ComfyUI's own models root is passed automatically so Tela resolves the
+    text encoder / VAEs / LoRAs / checkpoints under ComfyUI's folders without
+    requiring COMFYUI_MODELS/TELA_MODELS env vars.
+
+    On a pre-quantized (W4A4/NVFP4) checkpoint every LoRA gets the ``:branch``
+    suffix — fold is rejected there by the engine.
+    """
+    opts: list[str] = ["reset=on"]
+    ckpt = (config.get("checkpoint") or "").strip()
+    if ckpt:
+        opts.append(f"checkpoint={ckpt}")
+    opts.extend(config.get("options") or [])
+    if not any(o.startswith("models=") for o in opts):
+        root = _comfy_models_root()
+        if root:
+            opts.append(f"models={root}")
+    branch = ":branch" if _checkpoint_is_prequantized(ckpt) else ""
+    for lora in config.get("loras") or []:
+        # Prefer the resolved full path (set by the LoRA Stack) so subfolder loras
+        # resolve; fall back to the bare name for hand-built configs.
+        spec = (lora.get("path") or "").strip() or (lora.get("name") or "").strip()
+        if spec:
+            opts.append(f"lora={spec}:{'%g' % float(lora.get('strength', 1.0))}{branch}")
+    opts.append(f"steps={int(steps)}")
+    opts.append("decode=off")
+    return opts
+
+
+def _parse_manual_sigmas(text: str) -> torch.Tensor:
+    """Parse a manual sigma list: floats separated by commas and/or whitespace."""
+    values = []
+    for tok in re.split(r"[,\s]+", text.strip()):
+        if not tok:
+            continue
+        try:
+            values.append(float(tok))
+        except ValueError as exc:
+            raise TelaError(f"cannot parse sigma {tok!r} in manual sigmas") from exc
+    if len(values) < 2:
+        raise TelaError("manual sigmas need at least 2 values (e.g. '1.0,0.9,0.5,0.0')")
+    return torch.tensor(values, dtype=torch.float32)
+
+
+def _scheduler_names() -> list[str]:
+    """ComfyUI's scheduler list (mirrors BasicScheduler). 'manual' is a separate toggle."""
+    try:
+        import comfy.samplers
+        return list(comfy.samplers.SCHEDULER_NAMES)
+    except Exception:
+        return ["simple", "normal", "karras", "exponential", "ddim_uniform", "beta", "sgm_uniform", "linear_quadratic"]
+
+
+def _scheduler_sigmas(scheduler: str, steps: int, shift: float, denoise: float = 1.0) -> torch.Tensor:
+    """Build the sigma schedule with ComfyUI's own scheduler on the H3 AV flow grid.
+
+    Uses comfy.samplers.calculate_sigmas over a ModelSamplingAV configured with the
+    H3 video shift — identical to BasicScheduler, so the schedule matches ComfyUI's
+    native H3 sampling. Denoise mirrors KSampler.set_steps: denoise >= 0.9999 -> full
+    schedule; otherwise new_steps = steps/denoise and the tail (steps+1 sigmas) is kept,
+    so the schedule runs from ~denoise down to 0.
+    """
+    import comfy.model_sampling
+    import comfy.samplers
+    ms = comfy.model_sampling.ModelSamplingAV()
+    ms.set_parameters(shift=float(shift), audio_shift=float(shift) / 4.0, timesteps=1000, multiplier=1000)
+    denoise = float(denoise)
+    if denoise >= 0.9999:
+        sig = comfy.samplers.calculate_sigmas(ms, scheduler, int(steps))
+    elif denoise <= 0.0:
+        sig = torch.zeros(0, dtype=torch.float32)
+    else:
+        new_steps = max(1, int(steps / denoise))
+        sig = comfy.samplers.calculate_sigmas(ms, scheduler, new_steps)
+        sig = sig[-(int(steps) + 1):]
+    return sig.to(torch.float32)
+
+
+def _diffusion_model_options() -> list[str]:
+    try:
+        return folder_paths.get_filename_list("diffusion_models")
+    except Exception:
+        return []
+
+
+def _basis_cache_dir() -> str:
+    """Where AdaLN basis / ported LoRA caches live (models/h3_adaln, temp fallback)."""
+    try:
+        d = os.path.join(folder_paths.models_dir, "h3_adaln")
+        os.makedirs(d, exist_ok=True)
+        return d
+    except Exception:
+        import tempfile
+        return os.path.join(tempfile.gettempdir(), "tela_h3_adaln")
+
+
+# --------------------------------------------------------------------------- #
+# Tela H3 2K IC Refiner Encode — the OBVPM 2K IC Refiner Encode face for the
+# IC upscale refine. Plain CLIP / VAE inputs, so the node works directly with
+# this pack's sampler and LoRA stack; the layout input is optional.
+# --------------------------------------------------------------------------- #
+OBVPM_JOINT_TYPE = "OBVPM_H3_JOINT"   # obvpm wiretypes.JOINT (mirrored, no import)
+JOINT_COND_KEY = "obvpm_h3_joint"     # obvpm nodes_joint.COND_KEY (mirrored)
+
+
+def _refiner_target_size(video_shape, megapixels):
+    """(size, target_w_px, target_h_px, draft_w_px, draft_h_px, scale) for a draft
+    video latent [B, C, T, H, W]: megapixel budget at the draft's aspect, sides
+    rounded to the 32px canvas multiple (2.0 MP at 16:9 = 1920x1088)."""
+    draft_w_px, draft_h_px = int(video_shape[4]) * 16, int(video_shape[3]) * 16
+    scale = math.sqrt((float(megapixels) * 1024 * 1024) / (draft_w_px * draft_h_px))
+    target_w_px = max(32, round(draft_w_px * scale / 32) * 32)
+    target_h_px = max(32, round(draft_h_px * scale / 32) * 32)
+    size = (int(video_shape[2]), target_h_px // 16, target_w_px // 16)
+    return size, target_w_px, target_h_px, draft_w_px, draft_h_px, scale
+
+
+def _frame_at_latent(k):
+    """First pixel frame of latent step k (obvpm frames.FRAME_PER_TOKEN ladder)."""
+    k = int(k)
+    if k <= 0:
+        return 0
+    full, rem = divmod(k, len(FRAMES_PER_TOKEN))
+    return full * sum(FRAMES_PER_TOKEN) + sum(FRAMES_PER_TOKEN[:rem])
+
+
+def _decode_sampled_frames(vae, latent, every_px=12, chunk_steps=20):
+    """Decode a draft video latent to presentation frames at 2 fps (every
+    `every_px` pixel frames at 24 fps), like core's reference presentation.
+    Decodes in latent chunks (one context step of overlap) so a long segment
+    never materializes the full pixel tensor. Returns [N, H, W, 3] f32 CPU.
+
+    Accepts both VAE output layouts — [1, 3, T, H, W] and [1, T, H, W, 3]
+    (with or without the batch dim) — detected by the expected pixel H/W;
+    anything else raises with the actual shape instead of mis-indexing."""
+    total_steps = int(latent.shape[2])
+    h_px = int(latent.shape[3]) * 16
+    w_px = int(latent.shape[4]) * 16
+    if total_steps == 0:
+        return torch.empty((0, h_px, w_px, 3))
+    frames = []
+    for start in range(0, total_steps, chunk_steps):
+        lo = max(0, start - 1)
+        hi = min(total_steps, start + chunk_steps)
+        dec = vae.decode(latent[:, :, lo:hi])
+        if dec.ndim == 5 and dec.shape[1] == 3 and dec.shape[3] == h_px and dec.shape[4] == w_px:
+            seq = dec[0].permute(1, 2, 3, 0)            # [Tpx, H, W, 3]
+        elif dec.ndim == 5 and dec.shape[-1] == 3 and dec.shape[2] == h_px and dec.shape[3] == w_px:
+            seq = dec[0]                                # [Tpx, H, W, 3]
+        elif dec.ndim == 4 and dec.shape[0] == 3 and dec.shape[2] == h_px and dec.shape[3] == w_px:
+            seq = dec.permute(1, 2, 3, 0)
+        elif dec.ndim == 4 and dec.shape[-1] == 3 and dec.shape[1] == h_px and dec.shape[2] == w_px:
+            seq = dec
+        else:
+            raise TelaError(
+                f"unexpected VAE decode shape {tuple(dec.shape)} (expected [1, 3, T, {h_px}, {w_px}] "
+                f"or [1, T, {h_px}, {w_px}, 3])")
+        base = _frame_at_latent(lo)
+        for px in range(_frame_at_latent(start), _frame_at_latent(hi), every_px):
+            idx = px - base
+            if 0 <= idx < seq.shape[0]:
+                frames.append(seq[idx].detach().cpu().float())
+        del dec, seq
+    if not frames:
+        return torch.empty((0, h_px, w_px, 3))
+    return torch.stack(frames)
+
+
+def _derive_owners(spans, total: int) -> list:
+    """One owner clip index per latent step, from spans alone (fallback when a
+    layout carries no owner_steps): the first span covering a step owns it;
+    steps no span covers stay -1. Spans are clamped to [0, total)."""
+    total = max(0, int(total))
+    owners = [-1] * total
+    for j, span in enumerate(spans or ()):
+        cs, ce = max(0, int(span[0])), min(int(span[0]) + int(span[1]), total)
+        for t in range(cs, max(cs, ce)):
+            if owners[t] < 0:
+                owners[t] = j
+    return owners
+
+
+def _refmod_block_tokens(block):
+    """Reference tokens a block costs per sampling step (Fantastic formula)."""
+    kind = block.get("kind")
+    if kind == "audio":
+        return 2 * int(block.get("ref_audio_t") or 0)
+    t = 1 if kind == "image" else int(block.get("latent_t") or 1)
+    h = int(block.get("latent_h") or 0)
+    w = int(block.get("latent_w") or 0)
+    return t * (h // 2) * (w // 2)
+
+
+def _refmod_blocks(mods):
+    """(blocks, total_tokens) for an H3_REF_MODS bundle; ([], 0) when absent.
+    Duck-typed: a list of (mod, strength) pairs whose mods expose
+    ref_block(strength); ready-made dict blocks pass through."""
+    if not mods:
+        return [], 0
+    if not isinstance(mods, (list, tuple)):
+        raise TelaError("RefMods input is not a bundle (expected a list of (mod, strength) pairs).")
+    blocks = []
+    for i, entry in enumerate(mods):
+        if isinstance(entry, dict):
+            block = entry
+        else:
+            try:
+                mod, strength = entry
+            except (TypeError, ValueError):
+                raise TelaError(f"RefMod bundle entry {i + 1} is not a (mod, strength) pair.")
+            if not hasattr(mod, "ref_block"):
+                raise TelaError(
+                    f"RefMod bundle entry {i + 1} ({type(mod).__name__}) has no ref_block(); "
+                    "it did not come from a MiniMax H3 RefMod pack.")
+            try:
+                strength = float(strength)
+            except (TypeError, ValueError):
+                raise TelaError(f"RefMod bundle entry {i + 1} has a non-numeric strength.")
+            block = mod.ref_block(strength)
+        if block is None:
+            continue
+        if not isinstance(block, dict) or "kind" not in block:
+            raise TelaError(f"RefMod bundle entry {i + 1} produced an invalid reference block.")
+        blocks.append(block)
+    return blocks, sum(_refmod_block_tokens(b) for b in blocks)
+
+
+class TelaH3RefinerEncode(io.ComfyNode):
+    """Upscale + per-clip in-context reference conditioning for the OBVPM IC refine."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3RefinerEncode",
+            display_name="Tela H3 2K IC Refiner Encode",
+            category=CATEGORY,
+            description=(
+                "Upscales the joint latent to a megapixel budget (at the draft's own "
+                "aspect) and packs one ready conditioning for the in-context (IC) refine: each "
+                "timeline clip contributes its own slice of the upscaled latent as an in-context "
+                "reference block, and the obvpm joint table rides on the conditioning so the Tela "
+                "sampler refines every window under the clip that owns it. The layout input is "
+                "optional: without it the whole latent is refined as a single clip (plain "
+                "single-pass IC refine). Feed the latent to the sampler and the layout onward; "
+                "the IC LoRA (Open-H3-Regenerate-2K-IC) regenerates each segment from its draft "
+                "reference. The prompt field (empty by default = draft-only refine) is encoded "
+                "together with the draft presentation, so the node also serves text-guided IC "
+                "LoRAs."
+            ),
+            inputs=[
+                io.Latent.Input("latent",
+                                tooltip="Joint AV latent from H3 Join Latents (video + audio), or any H3 AV latent. This is the draft being refined."),
+                io.Custom(OBVPM_JOINT_TYPE).Input("layout", optional=True,
+                                tooltip="Optional: layout from H3 Join Latents (clip spans in latent steps) for per-clip split conditioning. Leave unconnected to refine the whole latent as one clip."),
+                io.LatentUpscaleModel.Input("upscale_model", optional=True,
+                                tooltip="Optional when the megapixel budget already matches the draft size (skipped); otherwise the latent upscale model for the refine pass (e.g. from LatentUpscaleModelLoader)."),
+                io.Float.Input("megapixels", default=2.0, min=0.1, max=16.0, step=0.01,
+                                tooltip="Target size as a total-pixel budget: 1 MP = 1024x1024. The draft's aspect is preserved; sides round to the 32px canvas grid (2.0 MP at 16:9 = 1920x1088)."),
+                io.Boolean.Input("debug", default=False,
+                                tooltip="Verbose [debug] console logging: upscale stage, layout spans/owners, per-clip reference slices."),
+                io.Custom("H3_REF_MODS").Input("mods", optional=True,
+                                tooltip="RefMod bundle (Fantastic MiniMax H3 RefMod Stack). Optional: blocks are appended to every clip's conditioning minimax_refs next to its draft reference. Leave unconnected for plain draft-conditioned refine."),
+                io.Clip.Input("clip",
+                                tooltip="Text encoder (CLIPLoader, qwen3vl). Encodes the prompt field (empty = draft-only) together with the draft presentation (2 fps frames + audio label)."),
+                io.Vae.Input("video_vae",
+                                tooltip="Video VAE for decoding the draft presentation frames shown to the text encoder."),
+                io.String.Input("prompt", default="", multiline=True, dynamic_prompts=True,
+                                tooltip="Prompt encoded together with the draft presentation (2 fps frames + audio label). Empty = draft-only IC refine (original behavior). Use for text-guided IC LoRAs."),
+            ],
+            outputs=[
+                io.Conditioning.Output("conditioning",
+                                tooltip="Ready per-clip IC conditioning with the joint table attached (first clip's refs also ride on top for compatibility)."),
+                io.Latent.Output("latent",
+                                tooltip="Upscaled joint AV latent (audio passthrough)."),
+                io.Custom(OBVPM_JOINT_TYPE).Output("layout",
+                                tooltip="The layout, unchanged (spans are in latent steps; the upscale is spatial). None when no layout was wired in."),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, latent, layout=None, upscale_model=None, megapixels=2.0, debug=False, mods=None,
+                clip=None, video_vae=None, prompt=""):
+        import comfy.model_management
+        import comfy.nested_tensor
+
+        def _dbg(fmt, *args):
+            if debug:
+                _say("refiner [debug] " + (fmt % args if args else fmt))
+
+        if latent is None:
+            raise TelaError("TelaH3RefinerEncode: latent disconnected "
+                            "(upstream node muted/bypassed?). Connect the draft latent.")
+        if clip is None:
+            raise TelaError("TelaH3RefinerEncode: no CLIP connected (needed to encode the prompt).")
+        warnings = []
+
+        mp = float(megapixels or 0.0)
+        if mp <= 0:
+            raise TelaError("TelaH3RefinerEncode: megapixels must be positive.")
+
+        latents = latent["samples"]
+        nested = getattr(latents, "is_nested", False)
+        video = latents.tensors[0] if nested else latents   # DRAFT video latent (pre-upscale)
+        audio = latents.tensors[1] if nested else None
+        dtype = video.dtype
+        total_steps = int(video.shape[2])
+        audio_t = int(audio.shape[-1]) if audio is not None else 0
+        _dbg("input: nested=%s video=%s %s audio=%s", nested, tuple(video.shape), dtype,
+             tuple(audio.shape) if audio is not None else None)
+
+        # ---- 1) target size from the megapixel budget (draft aspect preserved) ----
+        size, target_w_px, target_h_px, draft_w_px, draft_h_px, scale = \
+            _refiner_target_size(video.shape, mp)
+        _dbg("target: %.2f MP draft %dx%d px scale=%.4f -> %dx%d px (%.2f MP) latent size=%s",
+             mp, draft_w_px, draft_h_px, scale, target_w_px, target_h_px,
+             target_w_px * target_h_px / (1024 * 1024), size)
+        if target_w_px * target_h_px < draft_w_px * draft_h_px:
+            warnings.append(f"target {target_w_px}x{target_h_px} is smaller than the draft "
+                            f"{draft_w_px}x{draft_h_px} (downscale, not upscale)")
+        target = video
+        if size != tuple(int(x) for x in video.shape[2:]):
+            if upscale_model is None:
+                raise TelaError("TelaH3RefinerEncode: upscale_model is disconnected "
+                                "(upstream loader muted/bypassed?) but the target size differs "
+                                "from the draft.")
+            _dbg("upscale: running latent upscale %s -> %s", tuple(video.shape), size)
+            comfy.model_management.load_models_gpu(
+                [upscale_model],
+                memory_required=upscale_model.model.memory_required(video.shape, size))
+            upscaled = upscale_model.model(
+                video.to(device=upscale_model.load_device, dtype=upscale_model.model_dtype()), size)
+            target = upscaled.to(device=comfy.model_management.intermediate_device(), dtype=dtype)
+            _dbg("upscale: done -> %s %s", tuple(target.shape), target.dtype)
+        else:
+            _dbg("upscale: skipped (already at target size)")
+        out_latent = latent.copy()
+        out_latent["samples"] = (comfy.nested_tensor.NestedTensor((target, audio))
+                                 if nested else target)
+        out_latent.pop("noise_mask", None)
+
+        # ---- 2) layout spans (clips -> [start, length] in latent steps) ----
+        # No layout wired: refine the whole latent as one clip (single-pass IC).
+        layout_out = layout
+        if layout is None:
+            layout = {"steps": [[0, total_steps]],
+                      "clips": ["clip 0"],
+                      "owner_steps": [0] * total_steps,
+                      "wrap_tie": None}
+        steps = [[int(s), int(n)] for s, n in (layout.get("steps") or [])]
+        clips = list(layout.get("clips") or [])
+        if not steps:
+            raise TelaError("TelaH3RefinerEncode: the layout carries no clip steps.")
+        owners = [int(o) for o in (layout.get("owner_steps") or [])]
+        if len(owners) != total_steps:
+            warnings.append(f"owners length {len(owners)} != latent T {total_steps} (derived from spans)")
+            owners = _derive_owners(steps, total_steps)
+        if len(clips) != len(steps):
+            warnings.append(f"layout clips={len(clips)} != steps={len(steps)}")
+        _covered = set()
+        for _s, _n in steps:
+            _covered.update(range(max(0, _s), min(_s + _n, total_steps)))
+        if len(_covered) < total_steps:
+            warnings.append(f"spans cover {len(_covered)}/{total_steps} latent steps "
+                            "(uncovered steps get no clip reference)")
+        for w in warnings:
+            _say(f"refiner warn: {w}")
+
+        _dbg("layout: clips=%s steps=%s owners unowned=%d", clips, steps,
+             sum(1 for o in owners if o < 0))
+
+        refmod_blocks, refmod_tokens = _refmod_blocks(mods)
+        _dbg("mods: %d block(s), ~%d tokens", len(refmod_blocks), refmod_tokens)
+
+        # ---- 3) encode the (empty) prompt ONCE (presentation from the PRE-upscale draft) ----
+        if video_vae is None:
+            raise TelaError("TelaH3RefinerEncode: no video VAE connected "
+                            "(needed to decode the draft presentation for the text encoder).")
+        sampled = _decode_sampled_frames(video_vae, video)
+        n_frames = int(sampled.shape[0])
+        items = []
+        if audio is not None:
+            items.append({"type": "audio"})
+        if n_frames:
+            items.append({"type": "video", "data": sampled,
+                          "timestamps": [i / 2.0 for i in range(n_frames)]})
+        tokens = clip.tokenize(prompt or "", minimax_ref_items=items)
+        cond = clip.encode_from_tokens_scheduled(tokens)
+        text, metadata = cond[0]
+        del sampled
+        try:
+            comfy.model_management.soft_empty_cache()
+        except Exception:
+            pass
+        _dbg("encoded: prompt=%r presentation frames=%d text=%s meta=%s",
+             (prompt or "")[:60], n_frames, tuple(text.shape), sorted(metadata.keys()))
+
+        # ---- 4) per-clip in-context reference block (this clip's UPSCALED slice) ----
+        conds = []
+        for j, (s, n) in enumerate(steps):
+            cs, ce = max(0, s), min(s + n, total_steps)
+            seg = target[:, :, cs:ce] if ce > cs else target[:, :, 0:0]
+            _dbg("clip %d %s raw[%d:%d] clamped[%d:%d] ref T/H/W=%d/%d/%d",
+                 j, clips[j] if j < len(clips) else "-", s, s + n, cs, ce,
+                 seg.shape[2], seg.shape[3], seg.shape[4])
+            ref = {"kind": "video",
+                   "latent": seg,
+                   "latent_t": int(seg.shape[2]),
+                   "latent_h": int(seg.shape[3]),
+                   "latent_w": int(seg.shape[4]),
+                   "ref_audio_t": 0,
+                   "audio_latent": None}
+            refs = [ref]
+            if audio is not None and audio_t and total_steps:
+                a_cs = round(cs * audio_t / total_steps)
+                a_ce = round(ce * audio_t / total_steps)
+                if a_ce > a_cs:
+                    aseg = audio[:, :, :, a_cs:a_ce]
+                    refs.append({"kind": "audio", "ref_audio_t": int(aseg.shape[-1]),
+                                 "audio_latent": aseg})
+            refs += refmod_blocks
+            meta = dict(metadata)
+            meta["minimax_refs"] = refs
+            conds.append([[text, meta]])
+
+        # ---- 5) joint table (obvpm COND_KEY) on the output conditioning ----
+        table = {"clips": clips,
+                 "spans": steps,
+                 "conds": conds,
+                 "owners": owners,
+                 "wrap_tie": layout.get("wrap_tie")}
+        top_meta = dict(metadata)
+        top_meta[JOINT_COND_KEY] = table
+        if conds:
+            # Single-pass sampling (no windowing) reads refs off the top entry:
+            # ride the first clip's blocks there (windowing overrides per window).
+            top_meta["minimax_refs"] = conds[0][0][1].get("minimax_refs") or []
+        out = [[text, top_meta]]
+
+        _say(f"refiner encode: {len(clips)} clip(s) {draft_w_px}x{draft_h_px} -> "
+             f"{target_w_px}x{target_h_px} px · {total_steps} steps · table conds={len(conds)} "
+             f"· presentation frames={n_frames}")
+        return io.NodeOutput(out, out_latent, layout_out)
+
+
+# --------------------------------------------------------------------------- #
+# 1) Tela H3 Load Diffusion — checkpoint + optimisation config
+# --------------------------------------------------------------------------- #
+class TelaH3LoadDiffusion(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3LoadDiffusion",
+            display_name="Tela H3 Load Diffusion",
+            category=CATEGORY,
+            description=(
+                "Tela diffusion-model loader/config: pick the checkpoint from your "
+                "diffusion_models folder (same dropdown as Load Diffusion Model) plus engine "
+                "optimisation options. quant_norm / attn_gate / mlp_gate / pdl are automatic "
+                "engine fusions (no options exist for them)."
+            ),
+            inputs=[
+                io.Combo.Input(
+                    "checkpoint",
+                    options=_diffusion_model_options(),
+                    default="",
+                    tooltip="Checkpoint under models/diffusion_models (dropdown, like Load Diffusion Model). "
+                            "Leave empty to auto-resolve from a connected model hint / family.",
+                ),
+                io.Model.Input("model", optional=True, tooltip="Optional: a loaded diffusion model used as a checkpoint hint when the dropdown is empty."),
+                io.Combo.Input("quant", options=["dit=int8", "dit=w4a8", "dit=w4a4", "dit=nvfp4", "dit=bf16"], default="dit=int8",
+                               tooltip="DiT weight precision (quant=dit=...). Pre-quantized self-contained INT4 checkpoints need dit=w4a8 or dit=w4a4 (dit=nvfp4 for NVFP4 files); LoRAs on them are applied as :branch automatically."),
+                io.Combo.Input("text_quant", options=["int8", "bf16", "int4", "auto"], default="int8", tooltip="Text encoder precision (quant=text=...)."),
+                io.Combo.Input("spark", options=["off", "on"], default="on", tooltip="Spark-H3 sparse attention."),
+                io.Float.Input("spark_topk", default=0.2, min=0.01, max=0.99, step=0.01, tooltip="Spark top-k fraction (only when spark is on)."),
+                io.Float.Input("spark_warmup", default=0.2, min=0.0, max=1.0, step=0.01, tooltip="Spark warmup fraction (only when spark is on)."),
+                io.Combo.Input("spectral", options=["off", "on"], default="off", tooltip="Spectral Tracing coarse-to-fine DCT diffusion. 'on' uses the default delta; advanced schedules (e.g. fixed:<schedule>) go in extra_options on engines that support them."),
+                io.Combo.Input("qkv_chunk", options=["auto", "off", "1024", "2048", "4096"], default="auto", tooltip="QKV chunk rows (multiple of 64, or auto/off)."),
+                io.Combo.Input("swiglu_quant", options=["on", "off"], default="on", tooltip="Quantized SwiGLU MLP path (swiglu-quant=...)."),
+                io.Combo.Input("cuda_graph", options=["off", "auto", "on"], default="off", tooltip="CUDA graph capture; off pairs with streamed blocks on small-VRAM cards."),
+                io.Combo.Input("step_cache", options=["off", "reuse", "tea", "taylor", "liteca"], default="off", tooltip="Step/block reuse cache (reuse-family options via extra_options). 'liteca' needs a recent tela.dll — older builds reject it."),
+                io.String.Input("vram_budget", default="", tooltip="e.g. 3gb / 8gb / 3.6 (bare number = GiB); empty = engine default."),
+                io.String.Input("extra_options", default="", tooltip="Raw Tela options, space-separated key=value (e.g. reuse-blocks=4 attn=fp8 window-frames=241 window-overlap=24 window-blend=pin)."),
+            ],
+            outputs=[io.Custom(TELA_CONFIG_TYPE).Output(display_name="tela")],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        checkpoint: str,
+        quant: str,
+        text_quant: str,
+        spark: str,
+        spark_topk: float,
+        spark_warmup: float,
+        spectral: str,
+        qkv_chunk: str,
+        swiglu_quant: str,
+        cuda_graph: str,
+        step_cache: str,
+        vram_budget: str,
+        extra_options: str,
+        model=None,
+    ) -> io.NodeOutput:
+        ckpt = (checkpoint or "").strip()
+        if ckpt:
+            # Resolve the dropdown selection to a full path so Tela uses it directly.
+            try:
+                ckpt = folder_paths.get_full_path_or_raise("diffusion_models", ckpt)
+            except FileNotFoundError:
+                raise TelaError(f"checkpoint not found under diffusion_models: {ckpt!r}")
+        elif model is not None:
+            ckpt = cls._resolve_checkpoint_hint(model)
+        options = cls._build_options(
+            quant=quant, text_quant=text_quant, spark=spark,
+            spark_topk=spark_topk, spark_warmup=spark_warmup,
+            spectral=spectral, qkv_chunk=qkv_chunk, swiglu_quant=swiglu_quant,
+            cuda_graph=cuda_graph, step_cache=step_cache,
+            vram_budget=vram_budget, extra_options=extra_options,
+        )
+        config = {"checkpoint": ckpt, "options": options, "loras": []}
+        return io.NodeOutput(config)
+
+    @classmethod
+    def _build_options(cls, *, quant, text_quant, spark, spark_topk, spark_warmup,
+                       spectral, qkv_chunk, swiglu_quant, cuda_graph, step_cache,
+                       vram_budget, extra_options) -> list[str]:
+        opts: list[str] = []
+        opts.append(f"quant={quant}")
+        opts.append(f"quant=text={text_quant}")
+        opts.append(f"spark={spark}")
+        if spark == "on":
+            opts.append(f"spark-topk={spark_topk}")
+            opts.append(f"spark-warmup={spark_warmup}")
+        if spectral and spectral != "off":
+            opts.append(f"spectral={spectral}")
+        opts.append(f"qkv-chunk={qkv_chunk}")
+        opts.append(f"swiglu-quant={swiglu_quant}")
+        opts.append(f"cuda-graph={cuda_graph}")
+        if step_cache and step_cache != "off":
+            opts.append(f"step-cache={step_cache}")
+        vb = vram_budget.strip()
+        if vb:
+            low = vb.lower()
+            if low != "auto" and not low.endswith(("mb", "gb")):
+                vb = f"{vb}gb"   # bare number = GiB (Tela wants auto / <n>mb / <n>gb)
+            opts.append(f"vram-budget={vb}")
+        if extra_options.strip():
+            opts.extend(extra_options.split())
+        return opts
+
+    @classmethod
+    def _resolve_checkpoint_hint(cls, model) -> str:
+        """Best-effort checkpoint path from a ComfyUI MODEL object.
+
+        ComfyUI stores the source file in ``cached_patcher_init`` (see
+        comfy/sd.py load_diffusion_model: (loader, (unet_path, options))).
+        A full path is returned so Tela can use it directly without search roots.
+        """
+        init = getattr(model, "cached_patcher_init", None)
+        if isinstance(init, (tuple, list)) and len(init) == 2:
+            args = init[1]
+            if isinstance(args, (tuple, list)) and args and isinstance(args[0], (str, os.PathLike)):
+                return str(args[0])
+        for attr in ("model_path", "path", "filename", "checkpoint_path", "name"):
+            val = getattr(model, attr, None)
+            if isinstance(val, str) and val:
+                return os.path.basename(val)
+            cfg = getattr(model, "model_config", None)
+            if cfg is not None:
+                val = getattr(cfg, attr, None)
+                if isinstance(val, str) and val:
+                    return os.path.basename(val)
+        return ""
+
+
+# --------------------------------------------------------------------------- #
+# 2) Tela H3 Load LoRA Stack — (file, strength, enabled) rows appended to config
+# --------------------------------------------------------------------------- #
+def _lora_file_options() -> list[str]:
+    try:
+        files = folder_paths.get_filename_list("loras")
+    except Exception:
+        files = []
+    return files or ["none"]
+
+
+def _lora_template() -> list:
+    return [
+        io.Combo.Input("lora_name", options=_lora_file_options(), tooltip="The name of the LoRA file to apply."),
+        io.Float.Input("strength", default=1.0, min=-100.0, max=100.0, step=0.01,
+                       tooltip="How strongly to apply this LoRA. 0 = off, negative inverts the effect."),
+        io.Boolean.Input("enabled", default=True,
+                         tooltip="Turn off to skip this LoRA without changing its file or strength."),
+    ]
+
+
+class TelaH3LoadLoraStack(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3LoadLoraStack",
+            display_name="Tela H3 Load LoRA Stack",
+            category=CATEGORY,
+            description=(
+                "Append LoRA entries (file + strength + enabled) to a Tela config. This is the "
+                "Tela equivalent of Load LoRA (Model): standard ComfyUI LoRA nodes only patch "
+                "ComfyUI's weights and have no effect on the Tela engine. On curve-form "
+                "(pruned) checkpoints, dense AdaLN adapters are ported automatically; on "
+                "pre-quantized W4A4/NVFP4 checkpoints the sampler applies LoRAs as :branch."
+            ),
+            inputs=[
+                io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Output of Tela H3 Load Diffusion / a previous LoRA Stack."),
+                _DynamicGroup.Input(
+                    "loras",
+                    template=_lora_template(),
+                    min=0,
+                    max=20,
+                    tooltip="Each row applies one LoRA to the model.",
+                    group_name="LoRA",
+                ),
+            ],
+            outputs=[io.Custom(TELA_CONFIG_TYPE).Output(display_name="tela")],
+        )
+
+    @classmethod
+    def execute(cls, tela, loras: list[dict]) -> io.NodeOutput:
+        config = dict(tela or {})
+        entries = list(config.get("loras") or [])
+        for row in loras or []:
+            name = (row.get("lora_name") or "").strip()
+            if not name or name == "none":
+                continue
+            if not row.get("enabled", True):
+                continue
+            strength = row.get("strength", 1.0)
+            if strength is None or float(strength) == 0.0:
+                continue
+            # Resolve to a full path: Tela searches <root>/loras/<spec> non-recursively,
+            # so loras in subfolders (e.g. "minimax\turbo\...") would not resolve by name.
+            # An absolute spec is used as-is by Tela (parse.h resolve_model path branch).
+            try:
+                path = folder_paths.get_full_path_or_raise("loras", name)
+            except FileNotFoundError:
+                raise TelaError(f"LoRA file not found under loras: {name!r}")
+            entry = {"name": name, "path": path, "strength": float(strength)}
+            # Curve-form (pruned) checkpoint: dense AdaLN adapters would be skipped by the
+            # engine as unmatched; port them to .diff/.diff_b in the table basis instead.
+            ckpt = config.get("checkpoint") or ""
+            if ckpt:
+                try:
+                    from .adaln_port import port_lora
+                    cache = _basis_cache_dir()
+                    scan = list(folder_paths.get_folder_paths("diffusion_models")) + [cache]
+                    ported, report = port_lora(path, ckpt, float(strength), cache, scan)
+                    if ported:
+                        entry["path"] = ported
+                        entry["strength"] = 1.0  # alpha/rank scale is baked into the diff
+                        _say(f"adaln port: {name} -> {report}")
+                except Exception as exc:
+                    _say(f"adaln port skipped for {name}: {exc}")
+            entries.append(entry)
+        config["loras"] = entries
+        return io.NodeOutput(config)
+
+
+# --------------------------------------------------------------------------- #
+# 3) Tela H3 Sampler — conditioning + latent -> Tela DiT -> latent
+# --------------------------------------------------------------------------- #
+def _synthesize_request(common, video_latent, audio_latent, noise_video=None, noise_audio=None):
+    try:
+        return synthesize_request(
+            text_states=common["text_states"], tags=common["tags"],
+            video_latent=video_latent, audio_latent=audio_latent,
+            sigmas=common["sigma_tensor"], sampler_name=common["sampler_name"],
+            seed=common["seed"], refs=common["refs"], keyframes=common["keyframes"],
+            shift_video=common["video_shift"], shift_audio=common["audio_shift"],
+            mask_video=common.get("mask_video"), mask_audio=common.get("mask_audio"),
+            noise_video=noise_video, noise_audio=noise_audio,
+        )
+    except RequestSynthError as exc:
+        raise TelaError(f"cannot synthesize Tela request: {exc}") from exc
+
+
+def _window_steps(seconds: float) -> int:
+    if seconds <= 0:
+        return 0
+    from .windowing import steps_for_seconds
+    return steps_for_seconds(seconds)
+
+
+def _joint_anchored_windows(table, total_t: int, overlap_steps: int):
+    """Auto windows for a multi-clip joint table, obvpm anchored-style.
+
+    One window per clip run: it starts at the clip's raw span start and ends
+    at the next clip's junction (the first step that clip owns, from the
+    table's `owners`; spans are the fallback). Adjacent windows therefore
+    overlap only over the held head both clips contain (identical rows:
+    extend/prepend pins), never across a hard cut — spans touching at the
+    junction means zero extension. A held head shorter than `overlap_steps`
+    stretches the previous window into the next clip (capped at its span
+    end), mirroring obvpm's anchored_windows. Returns (windows,
+    window_owners) covering [0, total_t), or None when the table does not
+    describe >1 clip.
+    """
+    if not table:
+        return None
+    conds = table.get("conds") or []
+    if len(conds) < 2 or total_t <= 1:
+        return None
+    spans_raw = table.get("spans") or []
+    spans: list = []
+    for i in range(len(conds)):
+        if i < len(spans_raw):
+            s = int(spans_raw[i][0])
+            spans.append((s, s + int(spans_raw[i][1])))
+        else:
+            spans.append(None)
+    first_owned: dict[int, int] = {}
+    owners = table.get("owners") or []
+    if len(owners) == total_t:
+        for t, o in enumerate(owners):
+            o = int(o)
+            if o >= 0 and o not in first_owned:
+                first_owned[o] = t
+    if not first_owned:
+        for i, sp in enumerate(spans):
+            if sp:
+                first_owned[i] = max(0, min(sp[0], total_t))
+    if len(first_owned) < 2:
+        return None
+    order = sorted(first_owned, key=lambda o: (first_owned[o], o))
+    pairs: list[list[int]] = []               # [start_step, clip_index]
+    for pos, clip in enumerate(order):
+        if pos == 0:
+            a = 0
+        else:
+            sp = spans[clip] if clip < len(spans) else None
+            a = max(0, min(sp[0], total_t)) if sp else first_owned[clip]
+        pairs.append([a, clip])
+    clean: list[list[int]] = []
+    for a, clip in pairs:
+        if clean and a <= clean[-1][0]:
+            a = first_owned[clip]
+            if a <= clean[-1][0]:
+                continue
+        clean.append([a, clip])
+    if len(clean) < 2:
+        return None
+    overlap_steps = max(0, int(overlap_steps))
+    windows, win_owners = [], []
+    for idx, (a, clip) in enumerate(clean):
+        if idx + 1 < len(clean):
+            nxt = clean[idx + 1][1]
+            b = first_owned[nxt]
+            held = b - clean[idx + 1][0]
+            if 0 < held < overlap_steps:
+                cap = spans[nxt][1] if nxt < len(spans) and spans[nxt] else total_t
+                b = min(total_t, clean[idx + 1][0] + overlap_steps, cap)
+        else:
+            b = total_t
+        if b <= a:
+            b = min(total_t, a + 1)
+        windows.append((a, b - a))
+        win_owners.append(clip if 0 <= clip < len(conds) else 0)
+    if len(windows) < 2:
+        return None
+    return windows, win_owners
+
+
+# --------------------------------------------------------------------------- #
+# Tela Sampler Selector / Tela Scheduler Selector — plain name pickers. Each
+# outputs its selection as a COMBO value for the Tela H3 Sampler's existing
+# sampler_name / scheduler inputs (no extra inputs on the sampler).
+# --------------------------------------------------------------------------- #
+class TelaSamplerSelector(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaSamplerSelector",
+            display_name="Tela Sampler Selector",
+            category=CATEGORY,
+            description="Select a Tela sampler name. Connect the output to Tela H3 Sampler's "
+                        "sampler_name input.",
+            inputs=[
+                io.Combo.Input("sampler_name", options=SAMPLER_NAMES, default="euler",
+                               tooltip="Tela denoising sampler (index == Tela's Sampler enum)."),
+            ],
+            outputs=[io.Combo.Output("sampler_name", options=SAMPLER_NAMES,
+                                     tooltip="Sampler name for Tela H3 Sampler's sampler_name input.")],
+        )
+
+    @classmethod
+    def execute(cls, sampler_name: str):
+        name = (sampler_name or "").strip()
+        if name not in SAMPLER_NAMES:
+            raise TelaError(f"unknown sampler {name!r}; choose from {SAMPLER_NAMES}")
+        return io.NodeOutput(name)
+
+
+class TelaSchedulerSelector(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaSchedulerSelector",
+            display_name="Tela Scheduler Selector",
+            category=CATEGORY,
+            description="Select a sigma schedule name. Connect the output to Tela H3 Sampler's "
+                        "scheduler input.",
+            inputs=[
+                io.Combo.Input("scheduler", options=_scheduler_names(), default="simple",
+                               tooltip="Sigma schedule (same list as ComfyUI's BasicScheduler)."),
+            ],
+            outputs=[io.Combo.Output("scheduler", options=_scheduler_names(),
+                                     tooltip="Scheduler name for Tela H3 Sampler's scheduler input.")],
+        )
+
+    @classmethod
+    def execute(cls, scheduler: str):
+        name = (scheduler or "").strip()
+        if name not in _scheduler_names():
+            raise TelaError(f"unknown scheduler {name!r}; choose from {_scheduler_names()}")
+        return io.NodeOutput(name)
+
+
+class TelaH3Sampler(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3Sampler",
+            display_name="Tela H3 Sampler",
+            category=CATEGORY,
+            description=(
+                "Replace the H3 sampler: repack ComfyUI conditioning (text + minimax_refs / "
+                "minimax_keyframes) and the AV latent into a Tela DiT request, run the full "
+                "Tela DiT (decode=off), and return the denoised AV latent for the native VAEDecode. "
+                "Supports T2VA, Ref2VA and FL2VA guides. Multi-clip joint conditioning windows "
+                "per clip automatically (anchored at junctions); otherwise Tela's built-in "
+                "windowing applies inside the engine. MiniMax H3 has no CFG knob, so there is no cfg widget."
+            ),
+            inputs=[
+                io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack (checkpoint, optimisations, LoRAs)."),
+                io.Conditioning.Input("positive", tooltip="Positive conditioning (text + minimax_refs / minimax_keyframes / joint table)."),
+                io.Latent.Input("latent_image", tooltip="MiniMax H3 AV latent. Full generation (denoise 1.0) starts from noise; denoise < 1 refines this latent; noise_mask steps are preserved (pins)."),
+                io.Int.Input("seed", default=0, min=0, max=2**32 - 1, tooltip="Noise seed."),
+                io.Combo.Input("sampler_name", options=SAMPLER_NAMES, default="euler", tooltip="Tela denoising sampler (consumes the scheduler's sigmas)."),
+                io.Combo.Input("scheduler", options=_scheduler_names(), default="simple", tooltip="Sigma schedule (same list as ComfyUI's BasicScheduler). 'simple' matches Tela's shifted knots. Ignored when the manual toggle is on."),
+                io.String.Input("sigmas", default="", multiline=True, tooltip="Descending sigma values separated by commas/whitespace, e.g. 1.0,0.97,0.92,0.8,0.0. Used when the manual toggle is on."),
+                io.Boolean.Input("manual", default=False, tooltip="On: use the sigmas list above (denoise/steps ignored). Off: build the schedule from scheduler + denoise."),
+                io.Int.Input("steps", default=8, min=1, max=100, tooltip="Number of sampling steps (ignored when the manual toggle is on; the count follows the sigma list)."),
+                io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01, tooltip="Denoise level (ComfyUI KSampler semantics): 1.0 = full generation from noise; < 1.0 = refine/upscale starting from the noised input latent. Ignored when the manual toggle is on."),
+                io.Float.Input("video_shift", default=12.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 video grid (= shift_video)."),
+                io.Float.Input("audio_shift", default=3.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 audio grid (= shift_audio). audio_scale = video_shift / audio_shift (ComfyUI ModelSamplingAV)."),
+                io.Float.Input("window_seconds", default=0.0, min=0.0, max=600.0, step=0.25, tooltip="Outer context windowing: denoise the latent in sliding windows of this many seconds. 0 = auto: multi-clip joint (split-cond) timelines window per clip; otherwise a single request and Tela's built-in windowing applies. Windows overlap by overlap_seconds and are blended; softer than a hard cut, not OBVPM per-step quality."),
+                io.Float.Input("overlap_seconds", default=1.25, min=0.0, max=600.0, step=0.25, tooltip="Window overlap/blend region in manual mode (must be < window_seconds); in auto joint mode, the held-head extension cap at clip junctions."),
+                io.Custom(TELA_PREVIEW_TYPE).Input("preview", optional=True,
+                    tooltip="Optional TAE preview from the Tela H3 Preview node (unconnected/bypassed = off). Each step's frames play as a live 128px animation in the progress preview."),
+            ],
+            outputs=[io.Latent.Output()],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        tela,
+        positive,
+        latent_image,
+        seed: int,
+        steps: int,
+        scheduler: str,
+        sigmas: str,
+        video_shift: float,
+        sampler_name: str,
+        audio_shift: float,
+        manual: bool = False,
+        denoise: float = 1.0,
+        window_seconds: float = 0.0,
+        overlap_seconds: float = 1.25,
+        preview: str = None,
+    ) -> io.NodeOutput:
+        cond_dict = positive[0][1] if len(positive[0]) > 1 else {}
+        if not isinstance(tela, dict) or "options" not in tela:
+            raise TelaError("TelaH3Sampler expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
+
+        text_states, tags = cls._extract_text(positive)
+        video_latent, audio_latent, video_t, video_h, video_w, mask_video, mask_audio = cls._extract_latent(latent_image)
+        refs = cond_dict.get("minimax_refs") or []
+        keyframes = cond_dict.get("minimax_keyframes") or []
+        # One-line trace of what actually reaches the DiT (prompt/ref-ignoring diagnosis).
+        try:
+            _say(
+                f"cond dict_keys={sorted(cond_dict.keys())} text={tuple(text_states.shape)} "
+                f"tags={'present' if cond_dict.get('minimax_token_tags') is not None else 'default'} "
+                f"refs={len(refs)} kinds={[r.get('kind') for r in refs]} keyframes={len(keyframes)} "
+                f"video_latent={tuple(video_latent.shape)} audio={None if audio_latent is None else tuple(audio_latent.shape)} "
+                f"mask={'video+audio' if mask_video is not None and mask_audio is not None else ('video' if mask_video is not None else ('audio' if mask_audio is not None else 'none'))}"
+            )
+        except Exception:
+            pass
+
+        if manual:
+            sigma_tensor = _parse_manual_sigmas(sigmas)
+            steps_eff = int(sigma_tensor.shape[0]) - 1
+        else:
+            sigma_tensor = _scheduler_sigmas(scheduler, steps, float(video_shift), float(denoise))
+            steps_eff = int(steps)
+
+        options = _options_from_config(tela, steps_eff)
+        # Explicit preview state every run: no preview node (or a bypassed/muted
+        # one) means preview=off, not the engine's auto default.
+        options.append(preview if preview else "preview=off")
+        options.append(f"shift={float(video_shift):g}/{float(audio_shift):g}")
+        sigma0 = float(sigma_tensor[0])
+        spectral_on = any(
+            o.startswith("spectral=") and o.split("=", 1)[1].strip().lower() != "off"
+            for o in options
+        )
+        if spectral_on and sigma0 < 0.999:
+            raise TelaError(
+                f"spectral requires a pure-noise start (first sigma >= 0.999), but this schedule "
+                f"starts at sigma0={sigma0:.4f} (denoise < 1). Turn spectral off, or use a full "
+                f"(denoise = 1.0) schedule."
+            )
+        if spectral_on and (mask_video is not None or mask_audio is not None):
+            raise TelaError(
+                "spectral does not support a denoise mask (pinned prefix / held audio). "
+                "Turn spectral off, or drop the mask."
+            )
+
+        common = {
+            "text_states": text_states, "tags": tags, "refs": refs, "keyframes": keyframes,
+            "sigma_tensor": sigma_tensor, "sampler_name": sampler_name, "seed": seed,
+            "video_shift": float(video_shift), "audio_shift": float(audio_shift),
+            "mask_video": mask_video, "mask_audio": mask_audio,
+        }
+        width = video_w * SPATIAL_DOWNSCALE
+        height = video_h * SPATIAL_DOWNSCALE
+        total_a = int(audio_latent.shape[2]) if audio_latent is not None else 0
+
+        engine = None
+        try:
+            # Free ComfyUI's GPU models so the engine's VRAM preflight has headroom on
+            # small cards (ComfyUI reloads what it needs afterwards, e.g. the VAE for decode).
+            try:
+                import comfy.model_management
+                comfy.model_management.unload_all_models()
+            except Exception:
+                pass
+            engine = get_engine(options)
+            engine.set_progress(_make_progress_handler(steps_eff, engine))
+
+            window_t = _window_steps(float(window_seconds))
+            overlap_steps = _window_steps(float(overlap_seconds))
+            joint_table = cond_dict.get("obvpm_h3_joint")
+            # Auto mode (window_seconds == 0): multi-clip joint timelines get
+            # per-clip outer windows (split conditioning); everything else is a
+            # single request and the engine's built-in windowing applies.
+            auto_windows = auto_owners = None
+            if window_t > 1:
+                overlap_steps = min(overlap_steps, window_t - 1)
+            elif audio_latent is not None:
+                auto = _joint_anchored_windows(joint_table, video_t, overlap_steps)
+                if auto:
+                    auto_windows, auto_owners = auto
+            if (window_t > 1 and video_t > window_t and audio_latent is not None) or auto_windows:
+                if auto_windows:
+                    _say(f"windowing (auto, joint): {video_t} video steps -> {len(auto_windows)} clip window(s) "
+                         f"{auto_windows} (overlap {overlap_steps})")
+                else:
+                    _say(f"windowing: {video_t} video steps -> windows of {window_t} (overlap {overlap_steps})"
+                         + (f", joint table {len(joint_table.get('conds', []))} clip(s)" if joint_table else ""))
+                video, audio = cls._run_windowed(
+                    engine, options, common, video_latent, audio_latent,
+                    video_t, video_h, video_w, total_a, window_t, overlap_steps, width, height,
+                    joint_table, windows=auto_windows, window_owners=auto_owners)
+            else:
+                video, audio = cls._render(engine, options, common, video_latent, audio_latent, width, height)
+            latent = {"samples": NestedTensor((video, audio))}
+        finally:
+            if engine is not None:
+                engine.set_progress(None)
+                try:
+                    engine.free_vram()
+                except Exception:
+                    pass
+
+        return io.NodeOutput(latent)
+
+    # -- helpers ------------------------------------------------------------ #
+    @classmethod
+    def _render(cls, engine, options, common, video_latent, audio_latent, width, height,
+                mask_video=None, mask_audio=None, noise_video=None, noise_audio=None):
+        """Synthesize + render one request; returns (video[1,24,T,H,W], audio[1,32,2,Ta]).
+
+        mask_video/mask_audio override the common masks for this request (per-window
+        slices); None means "use the common ones". noise_video/noise_audio override
+        the target noise (windowed runs pass slices of one shared full-video draw so
+        overlapping frames carry identical noise across window seams)."""
+        cw = common
+        if mask_video is not None or mask_audio is not None:
+            cw = dict(common)
+            cw["mask_video"] = mask_video
+            cw["mask_audio"] = mask_audio
+        tensors = _synthesize_request(cw, video_latent, audio_latent, noise_video, noise_audio)
+        req_path = cls._write_temp_request(tensors)
+        try:
+            vt = int(tensors["video_t"].item())
+            vw = int(tensors["video_w"].item())
+            vh = int(tensors["video_h"].item())
+            inputs, keepalive = cls._build_request_inputs(req_path, vw, vh, vt, common["seed"])
+            outputs = engine.render(inputs)
+            del keepalive
+            av = build_av_latent(outputs, width, height, engine)
+            return av["samples"].tensors[0], av["samples"].tensors[1]
+        finally:
+            cls._unlink(req_path)
+
+    @classmethod
+    def _run_windowed(cls, engine, options, common, video_latent, audio_latent,
+                      video_t, video_h, video_w, total_a, window_t, overlap_steps, width, height,
+                      joint_table=None, windows=None, window_owners=None):
+        """Denoise the AV latent in sliding windows and blend (video: pyramid weights,
+        audio: contiguous placement + tail fill). Softer than a hard cut; not OBVPM
+        per-step blending (the engine cannot resume mid-sampling across requests).
+
+        With a joint table (H3 Joint Conditioning), each window renders under the clip
+        that owns its first step (table['owners']), i.e. per-window conditioning.
+        Explicit `windows`/`window_owners` (auto mode) replace the regular grid and
+        the owner lookup; each slice still goes through the engine, whose built-in
+        windowing applies inside a slice when it does not fit."""
+        from .windowing import plan_windows, audio_slice_bounds
+        wins = windows if windows is not None else plan_windows(video_t, window_t, overlap_steps)
+        n = len(wins)
+        # One shared noise draw for every window (same seed/order as a single-pass run),
+        # so overlapping frames get identical noise -> no temporal boil at window seams.
+        gen = torch.Generator().manual_seed(int(common["seed"]) & 0xFFFFFFFFFFFFFFFF)
+        full_nv = torch.randn((LATENT_CH, video_t, video_h, video_w), generator=gen, dtype=torch.float32)
+        full_na = torch.randn((AUDIO_CH, AUDIO_STREAMS, total_a), generator=gen, dtype=torch.float32) if total_a > 0 else None
+        acc_v = torch.zeros(LATENT_CH, video_t, video_h, video_w, dtype=torch.float32)
+        wsum_v = torch.zeros(1, video_t, 1, 1, dtype=torch.float32)
+        acc_a = torch.zeros(AUDIO_CH, AUDIO_STREAMS, total_a, dtype=torch.float32)
+        covered_a = torch.zeros(total_a, dtype=torch.uint8)
+        mv_full = common.get("mask_video")
+        ma_full = common.get("mask_audio")
+        for idx, (s, l) in enumerate(wins):
+            cw = common
+            if joint_table and joint_table.get("conds"):
+                conds = joint_table["conds"]
+                if window_owners is not None and idx < len(window_owners):
+                    owner = int(window_owners[idx])
+                else:
+                    owners = joint_table.get("owners") or []
+                    owner = int(owners[s]) if s < len(owners) else 0
+                if not 0 <= owner < len(conds):
+                    owner = 0
+                cw = cls._window_common(common, conds[owner])
+            v_slice = video_latent[:, s:s + l]
+            a0, a1 = audio_slice_bounds(s, l, video_t, total_a)
+            a_slice = audio_latent[:, :, a0:a1] if a1 > a0 else None
+            mv = mv_full[:, s:s + l] if mv_full is not None else None
+            ma = ma_full[:, :, a0:a1] if ma_full is not None and a1 > a0 else None
+            nv = full_nv[:, s:s + l]
+            na = full_na[:, :, a0:a1] if (full_na is not None and a1 > a0) else None
+            v, a = cls._render(engine, options, cw, v_slice, a_slice, width, height, mv, ma, nv, na)
+            v = v[0]
+            # Blend ramps follow the ACTUAL overlap with each neighbour (anchored
+            # windows overlap only over held heads; the regular grid is uniform).
+            left_ov = (wins[idx - 1][0] + wins[idx - 1][1] - s) if idx > 0 else 0
+            right_ov = ((s + l) - wins[idx + 1][0]) if idx + 1 < n else 0
+            wts = [1.0] * l
+            lo = min(max(int(left_ov), 0), l)
+            for i_ in range(lo):
+                wts[i_] = min(wts[i_], (i_ + 1) / (lo + 1))
+            ro = min(max(int(right_ov), 0), l)
+            for i_ in range(ro):
+                wts[l - 1 - i_] = min(wts[l - 1 - i_], (i_ + 1) / (ro + 1))
+            wv = torch.tensor(wts, dtype=torch.float32).view(1, l, 1, 1)
+            acc_v[:, s:s + l] += v * wv
+            wsum_v[:, s:s + l] += wv
+            if a is not None:
+                a = a[0]
+                k = min(a.shape[2], a1 - a0)
+                if k > 0:
+                    acc_a[:, :, a0:a0 + k] = a[:, :, :k]
+                    covered_a[a0:a0 + k] = 1
+        video = acc_v / wsum_v.clamp(min=1e-6)
+        audio = acc_a
+        last = torch.zeros(AUDIO_CH, AUDIO_STREAMS, dtype=torch.float32)
+        for t in range(total_a):
+            if covered_a[t]:
+                last = audio[:, :, t]
+            else:
+                audio[:, :, t] = last
+        return video.unsqueeze(0), audio.unsqueeze(0)
+
+    @classmethod
+    def _window_common(cls, common, cond_list):
+        """Per-window conditioning overrides from a joint-table clip's cond list."""
+        cw = dict(common)
+        try:
+            text_states, tags = cls._extract_text(cond_list)
+            cw["text_states"] = text_states
+            cw["tags"] = tags
+            d = cond_list[0][1] if len(cond_list[0]) > 1 else {}
+            cw["refs"] = d.get("minimax_refs") or []
+            cw["keyframes"] = d.get("minimax_keyframes") or []
+        except Exception:
+            pass
+        return cw
+
+    @staticmethod
+    def _extract_text(positive):
+        if len(positive) != 1:
+            raise TelaError(
+                f"TelaH3Sampler expects a single conditioning, got {len(positive)} entries "
+                "(scheduled/multi-keyframe CLIP conditioning is not supported)."
+            )
+        cond = positive[0]
+        tensor = cond[0]                                   # [1, L, 5120] fp32 raw Qwen3-VL hidden states
+        info = cond[1] if len(cond) > 1 else {}
+        if tensor.ndim == 3 and tensor.shape[0] == 1:
+            text_states = tensor.squeeze(0)                # [L, 5120]
+        elif tensor.ndim == 2:
+            text_states = tensor
+        else:
+            raise TelaError(f"TelaH3Sampler expects a single text conditioning [1, L, 5120], got {tuple(tensor.shape)}")
+        tags = info.get("minimax_token_tags")
+        if tags is None:
+            tags = torch.ones(text_states.shape[0], dtype=torch.long)
+        else:
+            tags = tags.reshape(-1)
+        return text_states, tags
+
+    @staticmethod
+    def _extract_latent(latent_image):
+        samples = latent_image["samples"]
+        if not samples.is_nested or len(samples.tensors) != 2:
+            raise TelaError("TelaH3Sampler expects a MiniMax H3 AV latent (nested video+audio).")
+        video = samples.tensors[0]                         # [1, 24, T, H, W]
+        audio = samples.tensors[1]                         # [1, 32, 2, T40]
+        if video.ndim == 5 and video.shape[0] == 1:
+            video = video.squeeze(0)                       # [1,24,T,H,W] -> [24,T,H,W]
+        if audio.ndim == 4 and audio.shape[0] == 1:
+            audio = audio.squeeze(0)                       # [1,32,2,T] -> [32,2,T]
+        if video.ndim != 4 or video.shape[0] != 24:
+            raise TelaError(f"TelaH3Sampler expects batch-1 video latent [1, 24, T, H, W], got {tuple(video.shape)}")
+        if audio.ndim != 3 or audio.shape[0] != 32 or audio.shape[1] != 2:
+            raise TelaError(f"TelaH3Sampler expects batch-1 audio latent [1, 32, 2, T], got {tuple(audio.shape)}")
+        # Denoise mask (OBVPM pins / H3 Joint Audio Mask write latent["noise_mask"]):
+        # 1 = generate, 0 = preserve. None -> fully open.
+        mask_video = None
+        mask_audio = None
+        noise_mask = latent_image.get("noise_mask") if isinstance(latent_image, dict) else None
+        if noise_mask is not None:
+            tensors = getattr(noise_mask, "tensors", None)
+            if tensors is not None and len(tensors) >= 2:
+                raw_video, raw_audio = tensors[0], tensors[1]
+            elif isinstance(noise_mask, torch.Tensor):
+                raw_video, raw_audio = noise_mask, None
+            else:
+                raw_video = raw_audio = None
+            # Canonicalize to the engine shapes ([24,T,H,W] / [32,2,Ta]) once, so the
+            # windowing slicing and the spectral guard see one form regardless of how
+            # the mask was written ([1,1,T,H,W], [2,Ta], ...).
+            try:
+                if raw_video is not None:
+                    mask_video = _expand_video_mask(raw_video, int(video.shape[1]), int(video.shape[2]), int(video.shape[3]))
+                if raw_audio is not None:
+                    mask_audio = _expand_audio_mask(raw_audio, int(audio.shape[2]))
+            except RequestSynthError as exc:
+                raise TelaError(str(exc)) from exc
+        return video, audio, int(video.shape[1]), int(video.shape[2]), int(video.shape[3]), mask_video, mask_audio
+
+    @staticmethod
+    def _write_temp_request(tensors) -> str:
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".safetensors", prefix="tela_req_")
+        os.close(fd)
+        write_request(tensors, path)
+        return path
+
+    @staticmethod
+    def _unlink(path: str) -> None:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _build_request_inputs(req_path: str, video_w: int, video_h: int, video_t: int, seed: int):
+        keepalive: list = []
+        inp = TelaInputs()
+        path_b = req_path.encode("utf-8")
+        inp.request = path_b
+        keepalive.append(path_b)
+        inp.width = video_w * SPATIAL_DOWNSCALE
+        inp.height = video_h * SPATIAL_DOWNSCALE
+        inp.frames = pixel_frame_count(video_t)
+        inp.seed = int(seed)
+        inp.cfg_scale = 0.0   # request mode: no uncond layout exists yet (B3)
+        inp.prompt = b""
+        return inp, keepalive
+
+
+
+def _latent_video(latent):
+    """Video stream [B, C, T, H, W] from an AV latent (dict / nested) or a bare video latent."""
+    samples = latent.get("samples") if isinstance(latent, dict) else latent
+    if getattr(samples, "is_nested", False):
+        return samples.tensors[0]
+    return samples
+
+
+class TelaH3LatentInfo(io.ComfyNode):
+    """H3 latent geometry readout for upscale/resize setup: pixel frames/width/height from a
+    latent, plus the same aspect converted to a megapixel budget (convenient for feeding a
+    latent upscale node)."""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3LatentInfo",
+            display_name="Tela H3 Latent Info",
+            category=CATEGORY,
+            description="Reads H3 pixel frames/width/height from a latent. With megapixels > 0, "
+                        "width_megapixels/height_megapixels give the same aspect at that total-pixel "
+                        "budget (1 MP = 1024x1024, sides rounded to 32px) — feed them into a latent "
+                        "upscale/resize node.",
+            inputs=[
+                io.Latent.Input("latent", tooltip="AV latent or video latent [B, C, T, H, W]"),
+                io.Float.Input("megapixels", default=0.0, min=0.0, max=64.0, step=0.01,
+                               tooltip="Target megapixels for the converted size (1 MP = 1024x1024). 0 = unchanged."),
+            ],
+            outputs=[
+                io.Int.Output("frames", tooltip="Pixel frame count at 24 fps, (T-2)//5*17+5"),
+                io.Int.Output("width", tooltip="Latent width in pixels (latent_w * 16)"),
+                io.Int.Output("height", tooltip="Latent height in pixels (latent_h * 16)"),
+                io.Int.Output("width_megapixels", tooltip="Width at the megapixels budget (unchanged when 0)"),
+                io.Int.Output("height_megapixels", tooltip="Height at the megapixels budget (unchanged when 0)"),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, latent, megapixels=0.0):
+        if latent is None:
+            raise ValueError("TelaH3LatentInfo: latent input is disconnected. Connect a latent source.")
+        video = _latent_video(latent)
+        t = int(video.shape[2])
+        if t < 2 or (t - 2) % 5:
+            raise ValueError(f"H3 video latent needs 5n+2 temporal slices, got T={t}")
+        frames = (t - 2) // 5 * 17 + 5
+        width = int(video.shape[4]) * 16
+        height = int(video.shape[3]) * 16
+        mp = float(megapixels or 0.0)
+        if mp > 0:
+            scale = ((mp * 1024 * 1024) / (width * height)) ** 0.5
+            width_mp = max(32, round(width * scale / 32) * 32)
+            height_mp = max(32, round(height * scale / 32) * 32)
+        else:
+            width_mp, height_mp = width, height
+        logger.info("[TelaEngine] latent info: T=%d -> %dx%d · %d frames · %.2f MP -> %dx%d",
+                    t, width, height, frames, mp, width_mp, height_mp)
+        return io.NodeOutput(frames, width, height, width_mp, height_mp)
