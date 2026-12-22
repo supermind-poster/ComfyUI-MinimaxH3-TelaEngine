@@ -294,7 +294,10 @@ def _downscale_preview_frames(frames):
     tw, th = max(1, round(w * scale)), max(1, round(h * scale))
     out = []
     for i in range(int(frames.shape[0])):
-        im = Image.fromarray(np.ascontiguousarray(frames[i])).resize((tw, th), Image.LANCZOS)
+        # BOX (area average): ~3x faster than LANCZOS on full-res TAE frames
+        # and cleaner at 128px (no ringing); this runs inside the per-step
+        # progress callback, so it must stay cheap.
+        im = Image.fromarray(np.ascontiguousarray(frames[i])).resize((tw, th), Image.BOX)
         out.append(np.asarray(im))
     return np.stack(out) if out else frames
 
