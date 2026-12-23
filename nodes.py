@@ -37,6 +37,8 @@ import logging
 import math
 import os
 import re
+import sys
+import time
 from io import BytesIO
 from pathlib import Path
 from typing import Optional
@@ -346,33 +348,166 @@ def _preview_animation(frames, fps):
     return "GIF", buf.getvalue()
 
 
-def _make_progress_handler(total_steps: int, engine=None):
+class _ConsoleProgress:
+    """One-line terminal progress bar redrawn in place.
+
+    Shows completed steps, the last step's wall time, the total time spent in
+    steps so far and the ETA from the mean step time. Written with a bare
+    carriage return plus space padding (no ANSI, no Unicode), so it works in
+    a plain Windows console; when stdout is not a TTY each update is written
+    as a plain line instead.
+    """
+
+    BAR_WIDTH = 18
+
+    def __init__(self, total_renders: int = 1, stream=None, clock=None):
+        self._stream = stream
+        self._clock = clock or time.perf_counter
+        self._total_renders = max(1, int(total_renders or 1))
+        self._render = 0
+        self._active = False
+        self._last_len = 0
+        self._steps = 1
+        self._done = 0
+        self._t0 = 0.0
+        self._t_last = 0.0
+        self._last_sec = None
+        self._total_sec = 0.0
+
+    def _out(self):
+        return self._stream if self._stream is not None else sys.stdout
+
+    def _is_tty(self) -> bool:
+        try:
+            return bool(self._out().isatty())
+        except Exception:
+            return False
+
+    def _write(self, text: str) -> None:
+        try:
+            out = self._out()
+            out.write(text)
+            out.flush()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _fmt(sec) -> str:
+        if sec is None:
+            return "--"
+        if sec < 60.0:
+            return f"{sec:.2f}s"
+        whole = int(round(sec))
+        minutes, secs = divmod(whole, 60)
+        if minutes < 60:
+            return f"{minutes}m{secs:02d}s"
+        hours, minutes = divmod(minutes, 60)
+        return f"{hours}h{minutes:02d}m{secs:02d}s"
+
+    def _prefix(self) -> str:
+        if self._total_renders > 1:
+            return f"[win {max(1, min(self._render, self._total_renders))}/{self._total_renders}] "
+        return ""
+
+    def _line(self, eta) -> str:
+        frac = min(1.0, max(0.0, self._done / float(max(1, self._steps))))
+        filled = int(round(frac * self.BAR_WIDTH))
+        bar = "#" * filled + "." * (self.BAR_WIDTH - filled)
+        pct = int(round(frac * 100.0))
+        eta_txt = self._fmt(eta) if eta is not None else "--"
+        return (f"[tela] {self._prefix()}[{bar}] {self._done}/{self._steps} {pct:3d}% | "
+                f"last {self._fmt(self._last_sec)} | total {self._fmt(self._total_sec)} | eta {eta_txt}")
+
+    def _redraw(self, line: str, end: bool = False) -> None:
+        if self._is_tty():
+            pad = " " * max(0, self._last_len - len(line))
+            self._write("\r" + line + pad + ("\n" if end else ""))
+            self._last_len = 0 if end else len(line)
+        else:
+            self._write(line + "\n")
+        if end:
+            self._active = False
+
+    def start(self, steps) -> None:
+        if self._active:
+            self.close()
+        self._render += 1
+        self._steps = max(1, int(steps or 1))
+        self._done = 0
+        self._last_sec = None
+        self._total_sec = 0.0
+        self._t0 = self._t_last = self._clock()
+        self._active = True
+        self._last_len = 0
+        self._redraw(self._line(None))
+
+    def step(self, done, steps=None) -> None:
+        if not self._active:
+            self.start(steps or done)
+        if steps:
+            self._steps = max(1, int(steps))
+        self._done = max(0, min(int(done), self._steps))
+        now = self._clock()
+        prev = self._t_last or self._t0
+        self._last_sec = max(0.0, now - prev)
+        self._total_sec = max(0.0, now - self._t0)
+        self._t_last = now
+        remaining = self._steps - self._done
+        eta = (self._total_sec / self._done) * remaining if self._done > 0 and remaining > 0 else 0.0
+        self._redraw(self._line(eta), end=self._done >= self._steps)
+
+    def close(self) -> None:
+        """Terminate an unfinished line (e.g. cancelled render) with newline."""
+        if self._active:
+            self._redraw(self._line(None), end=True)
+
+    def summary(self, ev: dict) -> None:
+        """One final line after STAGE_DONE: step stats + decode/render times."""
+        parts = []
+        if self._done > 0:
+            avg = self._total_sec / self._done
+            parts.append(f"{self._done} step(s) in {self._fmt(self._total_sec)} "
+                         f"(avg {self._fmt(avg)}, last {self._fmt(self._last_sec)})")
+        else:
+            parts.append("0 steps")
+        try:
+            decode_ms = float(ev.get("decode_ms") or -1.0)
+        except (TypeError, ValueError):
+            decode_ms = -1.0
+        if decode_ms >= 0.0:
+            parts.append(f"decode {self._fmt(decode_ms / 1000.0)}")
+        try:
+            total_ms = float(ev.get("stage_ms") or 0.0)
+        except (TypeError, ValueError):
+            total_ms = 0.0
+        if total_ms > 0.0:
+            parts.append(f"render {self._fmt(total_ms / 1000.0)}")
+        self._write(f"[tela] {self._prefix()}done: " + " | ".join(parts) + "\n")
+
+
+def _make_progress_handler(total_steps: int, engine=None, total_renders: int = 1):
     """Build a Tela progress handler.
 
     Two channels:
       * ComfyUI's ``ProgressBar`` drives the web-UI node bar (and the TAE preview
-        frame on STEP_X0 events, when a valid TAE model is loaded).
-      * A one-line-per-step ``[tela] step X/Y (Z%)`` print to the terminal, so
-        progress is visible even where the web bar / preview are not.
+        on STEP_X0 events, when a valid TAE model is loaded).
+      * A one-line terminal progress bar (``_ConsoleProgress``), redrawn in
+        place: bar + step X/Y + last step time + total step time + ETA.
 
-    Progress granularity is step*blocks+block from BLOCK events; STEP_X0 events
-    carry the engine's TAE-decoded preview. When the engine exposes the full
-    multi-frame buffer, the step's (downscaled) frames are pre-encoded as a
-    looping animation (APNG/GIF) and sent live through the progress preview
-    via _PreEncodedPreviewImage — the server would otherwise encode a single
-    still PIL frame itself. Without the buffer, a single 128px JPEG thumbnail
-    from the event's mid frame is sent. Registering this handler also enables
-    the engine-side preview fetch. Handler exceptions are swallowed — a
-    broken UI hook must never crash the render thread.
+    Progress granularity for the web bar is step*blocks+block from BLOCK events;
+    the terminal bar advances per completed step (STEP_X0), where the wall time
+    of the step is known. STEP_X0 events carry the engine's TAE-decoded preview.
+    When the engine exposes the full multi-frame buffer, the step's (downscaled)
+    frames are pre-encoded as a looping animation (APNG/GIF) and sent live
+    through the progress preview via _PreEncodedPreviewImage — the server would
+    otherwise encode a single still PIL frame itself. Without the buffer, a
+    single 128px JPEG thumbnail from the event's mid frame is sent. Registering
+    this handler also enables the engine-side preview fetch. ``total_renders``
+    > 1 (outer windowing) labels the bars ``[win i/N]``. Handler exceptions are
+    swallowed — a broken UI hook must never crash the render thread.
     """
     pbar = ProgressBar(max(1, int(total_steps)))
-    state = {"last_step": -1, "announced": False, "gif_logged": False}
-
-    def _say(msg: str) -> None:
-        try:
-            print(f"[tela] {msg}", flush=True)
-        except Exception:
-            pass
+    console = _ConsoleProgress(total_renders=total_renders)
 
     def handler(ev: dict) -> None:
         try:
@@ -381,12 +516,13 @@ def _make_progress_handler(total_steps: int, engine=None):
             blocks = int(ev.get("blocks") or 0)
             step = int(ev.get("step") or 0)
             total = max(1, steps * blocks) if blocks > 0 else max(1, steps)
-            if stage == STAGE_SAMPLE_START or stage == STAGE_ENCODE_DONE:
+            if stage == STAGE_SAMPLE_START:
                 if steps > 0:
                     pbar.update_absolute(0, total)
-                if not state["announced"]:
-                    state["announced"] = True
-                    _say(f"rendering {steps} step(s) ...")
+                console.start(steps)
+            elif stage == STAGE_ENCODE_DONE:
+                if steps > 0:
+                    pbar.update_absolute(0, total)
             elif stage == STAGE_BLOCK:
                 value = step * blocks + int(ev.get("block") or 0)
                 pbar.update_absolute(min(value, total), total)
@@ -401,9 +537,6 @@ def _make_progress_handler(total_steps: int, engine=None):
                         if frames is not None and len(frames):
                             fmt, data = _preview_animation(_downscale_preview_frames(frames), fps)
                             preview = (fmt, _PreEncodedPreviewImage(data), None)
-                            if not state["gif_logged"]:
-                                state["gif_logged"] = True
-                                _say("animated preview live in progress bar")
                     except Exception:
                         preview = None
                 if preview is None:
@@ -421,16 +554,17 @@ def _make_progress_handler(total_steps: int, engine=None):
                             preview = None
                 value = (step + 1) * blocks if blocks > 0 else step + 1
                 pbar.update_absolute(min(value, total), total, preview)
-                done = step + 1
-                if done != state["last_step"]:
-                    state["last_step"] = done
-                    pct = 100 * done // max(1, steps)
-                    _say(f"step {done}/{steps} ({pct}%)")
-            elif stage == STAGE_DECODE_DONE or stage == STAGE_DONE:
+                console.step(step + 1, steps)
+            elif stage == STAGE_DECODE_DONE:
                 pbar.update_absolute(total, total)
+            elif stage == STAGE_DONE:
+                pbar.update_absolute(total, total)
+                console.summary(ev)
         except Exception:
             pass
 
+    handler.console = console
+    handler.close = console.close
     return handler
 
 
@@ -1477,17 +1611,10 @@ class TelaH3Sampler(io.ComfyNode):
         total_a = int(audio_latent.shape[2]) if audio_latent is not None else 0
 
         engine = None
+        progress_handler = None
         try:
-            # Free ComfyUI's GPU models so the engine's VRAM preflight has headroom on
-            # small cards (ComfyUI reloads what it needs afterwards, e.g. the VAE for decode).
-            try:
-                import comfy.model_management
-                comfy.model_management.unload_all_models()
-            except Exception:
-                pass
-            engine = get_engine(options)
-            engine.set_progress(_make_progress_handler(steps_eff, engine))
-
+            # Outer-window planning is pure CPU; done before the engine opens so the
+            # terminal progress bar knows how many renders (windows) to label.
             window_t = _window_steps(float(window_seconds))
             overlap_steps = _window_steps(float(overlap_seconds))
             joint_table = cond_dict.get("obvpm_h3_joint")
@@ -1501,7 +1628,27 @@ class TelaH3Sampler(io.ComfyNode):
                 auto = _joint_anchored_windows(joint_table, video_t, overlap_steps)
                 if auto:
                     auto_windows, auto_owners = auto
-            if (window_t > 1 and video_t > window_t and audio_latent is not None) or auto_windows:
+            use_windows = bool((window_t > 1 and video_t > window_t and audio_latent is not None) or auto_windows)
+            if auto_windows:
+                total_renders = len(auto_windows)
+            elif use_windows:
+                from .windowing import plan_windows
+                total_renders = len(plan_windows(video_t, window_t, overlap_steps))
+            else:
+                total_renders = 1
+
+            # Free ComfyUI's GPU models so the engine's VRAM preflight has headroom on
+            # small cards (ComfyUI reloads what it needs afterwards, e.g. the VAE for decode).
+            try:
+                import comfy.model_management
+                comfy.model_management.unload_all_models()
+            except Exception:
+                pass
+            engine = get_engine(options)
+            progress_handler = _make_progress_handler(steps_eff, engine, total_renders=total_renders)
+            engine.set_progress(progress_handler)
+
+            if use_windows:
                 if auto_windows:
                     _say(f"windowing (auto, joint): {video_t} video steps -> {len(auto_windows)} clip window(s) "
                          f"{auto_windows} (overlap {overlap_steps})")
@@ -1516,6 +1663,11 @@ class TelaH3Sampler(io.ComfyNode):
                 video, audio = cls._render(engine, options, common, video_latent, audio_latent, width, height)
             latent = {"samples": NestedTensor((video, audio))}
         finally:
+            if progress_handler is not None:
+                try:
+                    progress_handler.close()
+                except Exception:
+                    pass
             if engine is not None:
                 engine.set_progress(None)
                 try:
