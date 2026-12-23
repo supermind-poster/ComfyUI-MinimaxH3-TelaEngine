@@ -171,9 +171,12 @@ for the stock `VAEDecode`. Supports T2VA, Ref2VA (`minimax_refs`) and FL2VA
 
 Output: `LATENT` — denoised AV latent (nested video+audio) for `VAEDecode`.
 
-Per step, a `[tela] step X/Y (Z%)` line prints to the terminal. With
-preview connected, each step also plays as a live 128px animation in the
-progress preview (see *Preview*).
+The terminal gets a one-line progress bar redrawn in place on every completed
+step: `[tela] [####..............] 3/8  37% | last 1.24s | total 3.71s | eta 6.2s`
+(step time is wall time, ETA from the mean step time); on completion a
+`done:` line adds average/last step time, decode and total render time. Outer
+windowing labels each run `[win i/N]`. With preview connected, each step also
+plays as a live 128px animation in the web progress preview (see *Preview*).
 
 ## Tela Sampler Selector (`TelaSamplerSelector`)
 
