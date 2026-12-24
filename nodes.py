@@ -1442,10 +1442,68 @@ def _joint_anchored_windows(table, total_t: int, overlap_steps: int):
 
 
 # --------------------------------------------------------------------------- #
-# Tela Sampler Selector / Tela Scheduler Selector — plain name pickers. Each
-# outputs its selection as a COMBO value for the Tela H3 Sampler's existing
-# sampler_name / scheduler inputs (no extra inputs on the sampler).
+# Tela Sampler Selector / Tela Scheduler Selector — plain name pickers.
+# Tela Basic Scheduler — ComfyUI-format SIGMAS output for external sampling.
+# Tela H3 Context Windows — windowing settings carried on the Tela config.
 # --------------------------------------------------------------------------- #
+def _sigmas_to_tensor(sigmas):
+    """Validate and normalize a SIGMAS input to a 1D float32 CPU tensor."""
+    if sigmas is None:
+        raise TelaError(
+            "TelaH3Sampler: sigmas input is not connected. Connect a SIGMAS source "
+            "(Tela Basic Scheduler, a ComfyUI scheduler, SplitSigmas, ManualSigmas, ...)."
+        )
+    if not torch.is_tensor(sigmas):
+        try:
+            sigmas = torch.as_tensor(sigmas)
+        except Exception as exc:
+            raise TelaError(f"TelaH3Sampler: sigmas is not a tensor ({type(sigmas).__name__}).") from exc
+    s = sigmas.detach().to(device="cpu", dtype=torch.float32).reshape(-1)
+    if s.numel() < 2:
+        raise TelaError(
+            f"TelaH3Sampler: sigmas must contain at least 2 values, got {s.numel()} "
+            "(empty sigmas usually means denoise=0 on the scheduler)."
+        )
+    if not bool(torch.isfinite(s).all()):
+        raise TelaError("TelaH3Sampler: sigmas contains non-finite values.")
+    if not bool((s[1:] < s[:-1]).all()):
+        raise TelaError("TelaH3Sampler: sigmas must be strictly descending.")
+    return s
+
+
+def _context_comfy_options(ctx: dict) -> list[str]:
+    """Tela engine window options for a `comfy` (or auto->comfy) context config."""
+    opts: list[str] = []
+    length = int(ctx.get("context_length") or 0)
+    if length <= 0:
+        return opts
+    overlap = max(0, int(ctx.get("context_overlap") or 0))
+    opts.append(f"window-frames={length}")
+    opts.append(f"window-overlap={overlap}")
+    blend = str(ctx.get("window_blend") or "auto").strip().lower()
+    if blend not in ("auto", "average", "pin", "warmup"):
+        raise TelaError(f"Tela H3 Context Windows: unknown window_blend {blend!r}")
+    seq = max(0, int(ctx.get("sequential_steps") or 0))
+    carry = int(ctx.get("carry_frames") or 0)
+    if blend == "pin":
+        spec = f"pin:{carry}" if carry > 0 else "pin"
+    elif blend == "warmup":
+        if seq > 0:
+            spec = f"warmup:{seq}" + (f":{carry}" if carry > 0 else "")
+        elif carry > 0:
+            spec = f"warmup::{carry}"
+        else:
+            spec = "warmup"
+    else:
+        spec = blend
+    opts.append(f"window-blend={spec}")
+    rope = str(ctx.get("window_rope") or "local").strip().lower()
+    if rope not in ("local", "global"):
+        raise TelaError(f"Tela H3 Context Windows: unknown window_rope {rope!r}")
+    opts.append(f"window-rope={rope}")
+    return opts
+
+
 class TelaSamplerSelector(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -1454,13 +1512,13 @@ class TelaSamplerSelector(io.ComfyNode):
             display_name="Tela Sampler Selector",
             category=CATEGORY,
             description="Select a Tela sampler name. Connect the output to Tela H3 Sampler's "
-                        "sampler_name input.",
+                        "tela_sampler input.",
             inputs=[
                 io.Combo.Input("sampler_name", options=SAMPLER_NAMES, default="euler",
                                tooltip="Tela denoising sampler (index == Tela's Sampler enum)."),
             ],
-            outputs=[io.Combo.Output("sampler_name", options=SAMPLER_NAMES,
-                                     tooltip="Sampler name for Tela H3 Sampler's sampler_name input.")],
+            outputs=[io.Combo.Output("tela_sampler", options=SAMPLER_NAMES,
+                                     tooltip="Sampler name for Tela H3 Sampler's tela_sampler input.")],
         )
 
     @classmethod
@@ -1478,14 +1536,14 @@ class TelaSchedulerSelector(io.ComfyNode):
             node_id="TelaSchedulerSelector",
             display_name="Tela Scheduler Selector",
             category=CATEGORY,
-            description="Select a sigma schedule name. Connect the output to Tela H3 Sampler's "
+            description="Select a sigma schedule name. Connect the output to Tela Basic Scheduler's "
                         "scheduler input.",
             inputs=[
                 io.Combo.Input("scheduler", options=_scheduler_names(), default="simple",
                                tooltip="Sigma schedule (same list as ComfyUI's BasicScheduler)."),
             ],
             outputs=[io.Combo.Output("scheduler", options=_scheduler_names(),
-                                     tooltip="Scheduler name for Tela H3 Sampler's scheduler input.")],
+                                     tooltip="Scheduler name for Tela Basic Scheduler's scheduler input.")],
         )
 
     @classmethod
@@ -1494,6 +1552,127 @@ class TelaSchedulerSelector(io.ComfyNode):
         if name not in _scheduler_names():
             raise TelaError(f"unknown scheduler {name!r}; choose from {_scheduler_names()}")
         return io.NodeOutput(name)
+
+
+class TelaBasicScheduler(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaBasicScheduler",
+            display_name="Tela Basic Scheduler",
+            category=CATEGORY,
+            description=(
+                "Standard ComfyUI SIGMAS schedule for Tela H3: the same scheduler / steps / denoise as the "
+                "stock BasicScheduler, built on the H3 AV flow grid (shift = video_shift) without needing a "
+                "MODEL input. Feed the SIGMAS output into Tela H3 Sampler's sigmas input, optionally through "
+                "SplitSigmas / SplitSigmasDenoise or any other standard SIGMAS node."
+            ),
+            inputs=[
+                io.Combo.Input("scheduler", options=_scheduler_names(), default="simple",
+                               tooltip="Sigma schedule (same list as ComfyUI's BasicScheduler). 'simple' matches Tela's shifted knots."),
+                io.Int.Input("steps", default=20, min=1, max=10000,
+                             tooltip="Number of sampling steps (output has steps+1 sigmas)."),
+                io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01,
+                               tooltip="ComfyUI BasicScheduler semantics: 1.0 = full schedule; < 1.0 builds a longer schedule and keeps its tail."),
+                io.Float.Input("video_shift", default=12.0, min=0.01, max=100.0, step=0.1,
+                               tooltip="H3 video flow shift of the schedule grid. Must match the sampler's shift (standard MiniMax H3 uses 12)."),
+            ],
+            outputs=[io.Sigmas.Output()],
+        )
+
+    @classmethod
+    def execute(cls, scheduler: str, steps: int, denoise: float, video_shift: float = 12.0):
+        sched = (scheduler or "").strip()
+        if sched not in _scheduler_names():
+            raise TelaError(f"unknown scheduler {sched!r}; choose from {_scheduler_names()}")
+        steps = int(steps)
+        if steps < 1:
+            raise TelaError("Tela Basic Scheduler: steps must be >= 1")
+        try:
+            sigma_tensor = _scheduler_sigmas(sched, steps, float(video_shift), float(denoise))
+        except Exception as exc:
+            raise TelaError(f"Tela Basic Scheduler: cannot build schedule: {exc}") from exc
+        return io.NodeOutput(sigma_tensor.detach().to(device="cpu", dtype=torch.float32))
+
+
+class TelaH3ContextWindows(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3ContextWindows",
+            display_name="Tela H3 Context Windows",
+            category=CATEGORY,
+            description=(
+                "Context-window settings for Tela H3 Sampler; place between Tela H3 Load LoRA Stack and "
+                "Tela H3 Sampler. type=comfy uses Tela's per-step engine windowing on one request "
+                "(window size/overlap in frames, blend mode, rope); type=obvpm uses per-clip anchored outer "
+                "windows on the OBVPM joint timeline (window length/overlap in seconds). type=auto picks "
+                "obvpm when the conditioning carries a multi-clip joint table and comfy otherwise."
+            ),
+            inputs=[
+                io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack."),
+                io.Combo.Input("type", options=["auto", "comfy", "obvpm"], default="auto",
+                               tooltip="auto: obvpm when the conditioning has a multi-clip OBVPM joint table, else comfy. comfy: Tela engine per-step windows for standard conditioning. obvpm: outer per-clip anchored windows."),
+                io.Int.Input("context_length", default=124, min=39, max=100000, step=17,
+                             tooltip="comfy: window length in pixel frames on the 17n+5 grid (124 default; Tela snaps to 17j+5, minimum 39)."),
+                io.Int.Input("context_overlap", default=39, min=5, max=100000, step=17,
+                             tooltip="comfy: overlap in pixel frames (17n+5, smaller than context_length)."),
+                io.Combo.Input("window_blend", options=["auto", "average", "pin", "warmup"], default="auto",
+                               tooltip="comfy: per-step blend: auto, average (joint MultiDiffusion), pin (sequential lock, works with all samplers), warmup (sequential warm-up then joint average; 0-history samplers only)."),
+                io.Int.Input("sequential_steps", default=0, min=0, max=1000,
+                             tooltip="comfy/warmup: number of sequential warm-up steps; 0 = engine auto."),
+                io.Int.Input("carry_frames", default=5, min=5, max=100000, step=17,
+                             tooltip="comfy/pin+warmup: frames carried from the previous window (5, 22, 39, ...)."),
+                io.Combo.Input("window_rope", options=["local", "global"], default="local",
+                               tooltip="comfy: window positional time: local resets per window, global keeps continuous time."),
+                io.Float.Input("window_seconds", default=5.0, min=0.1, max=600.0, step=0.25,
+                               tooltip="obvpm: outer window length in seconds (rounded to clip-shaped 5k+2 latent steps, anchored per clip on joint timelines; regular sliding windows otherwise)."),
+                io.Float.Input("overlap_seconds", default=1.25, min=0.0, max=600.0, step=0.25,
+                               tooltip="obvpm: outer window overlap in seconds."),
+            ],
+            outputs=[io.Custom(TELA_CONFIG_TYPE).Output(display_name="tela")],
+        )
+
+    @classmethod
+    def execute(cls, tela, type="auto", context_length=124, context_overlap=39,
+                window_blend="auto", sequential_steps=0, carry_frames=5, window_rope="local",
+                window_seconds=5.0, overlap_seconds=1.25):
+        if not isinstance(tela, dict) or "options" not in tela:
+            raise TelaError("TelaH3ContextWindows expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
+        mode = (type or "auto").strip().lower()
+        if mode not in ("auto", "comfy", "obvpm"):
+            raise TelaError(f"Tela H3 Context Windows: unknown type {mode!r}; choose auto, comfy or obvpm")
+        cl = int(context_length)
+        co = int(context_overlap)
+        if cl < 39:
+            raise TelaError("Tela H3 Context Windows: context_length must be >= 39 frames (17n+5 grid).")
+        if co < 0 or co >= cl:
+            raise TelaError("Tela H3 Context Windows: context_overlap must be >= 0 and smaller than context_length.")
+        blend = (window_blend or "auto").strip().lower()
+        if blend not in ("auto", "average", "pin", "warmup"):
+            raise TelaError(f"Tela H3 Context Windows: unknown window_blend {blend!r}")
+        rope = (window_rope or "local").strip().lower()
+        if rope not in ("local", "global"):
+            raise TelaError(f"Tela H3 Context Windows: unknown window_rope {rope!r}")
+        ws = float(window_seconds)
+        ov = float(overlap_seconds)
+        if ws <= 0.0:
+            raise TelaError("Tela H3 Context Windows: window_seconds must be > 0")
+        if ov < 0.0 or ov >= ws:
+            raise TelaError("Tela H3 Context Windows: overlap_seconds must be >= 0 and smaller than window_seconds.")
+        cfg = dict(tela)
+        cfg["context_windows"] = {
+            "type": mode,
+            "context_length": cl,
+            "context_overlap": co,
+            "window_blend": blend,
+            "sequential_steps": max(0, int(sequential_steps)),
+            "carry_frames": max(5, int(carry_frames)),
+            "window_rope": rope,
+            "window_seconds": ws,
+            "overlap_seconds": ov,
+        }
+        return io.NodeOutput(cfg)
 
 
 class TelaH3Sampler(io.ComfyNode):
@@ -1507,25 +1686,20 @@ class TelaH3Sampler(io.ComfyNode):
                 "Replace the H3 sampler: repack ComfyUI conditioning (text + minimax_refs / "
                 "minimax_keyframes) and the AV latent into a Tela DiT request, run the full "
                 "Tela DiT (decode=off), and return the denoised AV latent for the native VAEDecode. "
-                "Supports T2VA, Ref2VA and FL2VA guides. Multi-clip joint conditioning windows "
-                "per clip automatically (anchored at junctions); otherwise Tela's built-in "
-                "windowing applies inside the engine. MiniMax H3 has no CFG knob, so there is no cfg widget."
+                "Supports T2VA, Ref2VA and FL2VA guides. The sampler is chosen on tela_sampler "
+                "(Tela Sampler Selector) and the schedule comes in as a standard SIGMAS tensor "
+                "(Tela Basic Scheduler, ComfyUI schedulers, SplitSigmas, ...). Windowing is "
+                "configured by Tela H3 Context Windows on the tela config. MiniMax H3 has no CFG knob."
             ),
             inputs=[
-                io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack (checkpoint, optimisations, LoRAs)."),
+                io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack / Tela H3 Context Windows (checkpoint, optimisations, LoRAs, windows)."),
                 io.Conditioning.Input("positive", tooltip="Positive conditioning (text + minimax_refs / minimax_keyframes / joint table)."),
-                io.Latent.Input("latent_image", tooltip="MiniMax H3 AV latent. Full generation (denoise 1.0) starts from noise; denoise < 1 refines this latent; noise_mask steps are preserved (pins)."),
+                io.Latent.Input("latent_image", tooltip="MiniMax H3 AV latent. Full generation starts from noise; partial sigmas start from the input latent noised to the first sigma; noise_mask steps are preserved (pins)."),
                 io.Int.Input("seed", default=0, min=0, max=2**32 - 1, tooltip="Noise seed."),
-                io.Combo.Input("sampler_name", options=SAMPLER_NAMES, default="euler", tooltip="Tela denoising sampler (consumes the scheduler's sigmas)."),
-                io.Combo.Input("scheduler", options=_scheduler_names(), default="simple", tooltip="Sigma schedule (same list as ComfyUI's BasicScheduler). 'simple' matches Tela's shifted knots. Ignored when the manual toggle is on."),
-                io.String.Input("sigmas", default="", multiline=True, tooltip="Descending sigma values separated by commas/whitespace, e.g. 1.0,0.97,0.92,0.8,0.0. Used when the manual toggle is on."),
-                io.Boolean.Input("manual", default=False, tooltip="On: use the sigmas list above (denoise/steps ignored). Off: build the schedule from scheduler + denoise."),
-                io.Int.Input("steps", default=8, min=1, max=100, tooltip="Number of sampling steps (ignored when the manual toggle is on; the count follows the sigma list)."),
-                io.Float.Input("denoise", default=1.0, min=0.0, max=1.0, step=0.01, tooltip="Denoise level (ComfyUI KSampler semantics): 1.0 = full generation from noise; < 1.0 = refine/upscale starting from the noised input latent. Ignored when the manual toggle is on."),
-                io.Float.Input("video_shift", default=12.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 video grid (= shift_video)."),
+                io.Combo.Input("tela_sampler", options=SAMPLER_NAMES, default="euler", tooltip="Tela denoising sampler (connect Tela Sampler Selector output, or pick directly)."),
+                io.Sigmas.Input("sigmas", tooltip="Standard descending SIGMAS tensor (e.g. Tela Basic Scheduler, a ComfyUI scheduler, SplitSigmas or ManualSigmas). Its step count is len(sigmas)-1; a partial schedule starts from the input latent noised to sigmas[0]."),
+                io.Float.Input("video_shift", default=12.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 video grid (= shift_video). Must match the video_shift used by the scheduler."),
                 io.Float.Input("audio_shift", default=3.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 audio grid (= shift_audio). audio_scale = video_shift / audio_shift (ComfyUI ModelSamplingAV)."),
-                io.Float.Input("window_seconds", default=0.0, min=0.0, max=600.0, step=0.25, tooltip="Outer context windowing: denoise the latent in sliding windows of this many seconds. 0 = auto: multi-clip joint (split-cond) timelines window per clip; otherwise a single request and Tela's built-in windowing applies. Windows overlap by overlap_seconds and are blended; softer than a hard cut, not OBVPM per-step quality."),
-                io.Float.Input("overlap_seconds", default=1.25, min=0.0, max=600.0, step=0.25, tooltip="Window overlap/blend region in manual mode (must be < window_seconds); in auto joint mode, the held-head extension cap at clip junctions."),
                 io.Custom(TELA_PREVIEW_TYPE).Input("preview", optional=True,
                     tooltip="Optional TAE preview from the Tela H3 Preview node (unconnected/bypassed = off). Each step's frames play as a live 128px animation in the progress preview."),
             ],
@@ -1539,21 +1713,18 @@ class TelaH3Sampler(io.ComfyNode):
         positive,
         latent_image,
         seed: int,
-        steps: int,
-        scheduler: str,
-        sigmas: str,
-        video_shift: float,
-        sampler_name: str,
-        audio_shift: float,
-        manual: bool = False,
-        denoise: float = 1.0,
-        window_seconds: float = 0.0,
-        overlap_seconds: float = 1.25,
+        tela_sampler: str,
+        sigmas,
+        video_shift: float = 12.0,
+        audio_shift: float = 3.0,
         preview: str = None,
     ) -> io.NodeOutput:
         cond_dict = positive[0][1] if len(positive[0]) > 1 else {}
         if not isinstance(tela, dict) or "options" not in tela:
             raise TelaError("TelaH3Sampler expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
+        sampler_name = (tela_sampler or "").strip()
+        if sampler_name not in SAMPLER_NAMES:
+            raise TelaError(f"unknown Tela sampler {tela_sampler!r}; choose from {SAMPLER_NAMES}")
 
         text_states, tags = cls._extract_text(positive)
         video_latent, audio_latent, video_t, video_h, video_w, mask_video, mask_audio = cls._extract_latent(latent_image)
@@ -1571,14 +1742,55 @@ class TelaH3Sampler(io.ComfyNode):
         except Exception:
             pass
 
-        if manual:
-            sigma_tensor = _parse_manual_sigmas(sigmas)
-            steps_eff = int(sigma_tensor.shape[0]) - 1
-        else:
-            sigma_tensor = _scheduler_sigmas(scheduler, steps, float(video_shift), float(denoise))
-            steps_eff = int(steps)
+        sigma_tensor = _sigmas_to_tensor(sigmas)
+        steps_eff = int(sigma_tensor.shape[0]) - 1
 
+        joint_table = cond_dict.get("obvpm_h3_joint")
+        ctx = tela.get("context_windows")
+        ctx = ctx if isinstance(ctx, dict) else None
         options = _options_from_config(tela, steps_eff)
+
+        # Context windows: the separate Tela H3 Context Windows node stores its
+        # settings on the config. comfy -> engine per-step windows on one request;
+        # obvpm -> outer per-clip anchored windows (split conditioning).
+        outer_windows = outer_owners = None
+        window_t = overlap_steps = 0
+        ctx_mode = None
+        has_joint_conds = bool(joint_table and joint_table.get("conds"))
+        has_multi_joint = bool(has_joint_conds and len(joint_table["conds"]) > 1)
+        if ctx is not None:
+            ctx_mode = str(ctx.get("type") or "auto").strip().lower()
+            if ctx_mode not in ("auto", "comfy", "obvpm"):
+                raise TelaError(f"Tela H3 Context Windows: unknown type {ctx_mode!r}")
+            if ctx_mode == "auto":
+                ctx_mode = "obvpm" if has_multi_joint else "comfy"
+        if ctx_mode == "comfy":
+            options.extend(_context_comfy_options(ctx))
+        elif ctx_mode == "obvpm":
+            from .windowing import anchored_windows, clip_shaped
+            window_t = clip_shaped(_window_steps(float(ctx.get("window_seconds", 5.0))))
+            overlap_steps = _window_steps(float(ctx.get("overlap_seconds", 1.25)))
+            if overlap_steps >= window_t:
+                raise TelaError("Tela H3 Context Windows: overlap_seconds must be shorter than window_seconds.")
+            spans = joint_table.get("spans") if joint_table else None
+            owners = joint_table.get("owners") if joint_table else None
+            if not (spans and owners and len(owners) == video_t):
+                spans, owners = [[0, video_t]], [0] * video_t
+            pairs = anchored_windows(video_t, window_t, overlap_steps, spans, owners)
+            if pairs:
+                outer_windows = [(s, e - s) for s, e, _ in pairs]
+                outer_owners = [int(j) for _, _, j in pairs]
+        else:
+            # No context node on the config: keep the previous default — a
+            # multi-clip OBVPM joint timeline windows per clip (anchored at its
+            # junctions); everything else is one request with engine defaults.
+            legacy_ov = _window_steps(1.25)
+            auto = _joint_anchored_windows(joint_table, video_t, legacy_ov)
+            if auto:
+                outer_windows, outer_owners = auto
+                overlap_steps = legacy_ov
+                ctx_mode = "obvpm-legacy"
+
         # Explicit preview state every run: no preview node (or a bypassed/muted
         # one) means preview=off, not the engine's auto default.
         options.append(preview if preview else "preview=off")
@@ -1609,34 +1821,11 @@ class TelaH3Sampler(io.ComfyNode):
         width = video_w * SPATIAL_DOWNSCALE
         height = video_h * SPATIAL_DOWNSCALE
         total_a = int(audio_latent.shape[2]) if audio_latent is not None else 0
+        total_renders = len(outer_windows) if outer_windows else 1
 
         engine = None
         progress_handler = None
         try:
-            # Outer-window planning is pure CPU; done before the engine opens so the
-            # terminal progress bar knows how many renders (windows) to label.
-            window_t = _window_steps(float(window_seconds))
-            overlap_steps = _window_steps(float(overlap_seconds))
-            joint_table = cond_dict.get("obvpm_h3_joint")
-            # Auto mode (window_seconds == 0): multi-clip joint timelines get
-            # per-clip outer windows (split conditioning); everything else is a
-            # single request and the engine's built-in windowing applies.
-            auto_windows = auto_owners = None
-            if window_t > 1:
-                overlap_steps = min(overlap_steps, window_t - 1)
-            elif audio_latent is not None:
-                auto = _joint_anchored_windows(joint_table, video_t, overlap_steps)
-                if auto:
-                    auto_windows, auto_owners = auto
-            use_windows = bool((window_t > 1 and video_t > window_t and audio_latent is not None) or auto_windows)
-            if auto_windows:
-                total_renders = len(auto_windows)
-            elif use_windows:
-                from .windowing import plan_windows
-                total_renders = len(plan_windows(video_t, window_t, overlap_steps))
-            else:
-                total_renders = 1
-
             # Free ComfyUI's GPU models so the engine's VRAM preflight has headroom on
             # small cards (ComfyUI reloads what it needs afterwards, e.g. the VAE for decode).
             try:
@@ -1648,19 +1837,24 @@ class TelaH3Sampler(io.ComfyNode):
             progress_handler = _make_progress_handler(steps_eff, engine, total_renders=total_renders)
             engine.set_progress(progress_handler)
 
-            if use_windows:
-                if auto_windows:
-                    _say(f"windowing (auto, joint): {video_t} video steps -> {len(auto_windows)} clip window(s) "
-                         f"{auto_windows} (overlap {overlap_steps})")
-                else:
-                    _say(f"windowing: {video_t} video steps -> windows of {window_t} (overlap {overlap_steps})"
-                         + (f", joint table {len(joint_table.get('conds', []))} clip(s)" if joint_table else ""))
+            if outer_windows:
+                _say(f"windowing ({ctx_mode}): {video_t} video steps -> {len(outer_windows)} window(s) "
+                     f"{outer_windows} (overlap {overlap_steps})"
+                     + (f", joint table {len(joint_table.get('conds', []))} clip(s)" if joint_table else ""))
                 video, audio = cls._run_windowed(
                     engine, options, common, video_latent, audio_latent,
                     video_t, video_h, video_w, total_a, window_t, overlap_steps, width, height,
-                    joint_table, windows=auto_windows, window_owners=auto_owners)
+                    joint_table, windows=outer_windows, window_owners=outer_owners)
             else:
                 video, audio = cls._render(engine, options, common, video_latent, audio_latent, width, height)
+            # ComfyUI flow models undo noise scaling at the end of a partial schedule
+            # (inverse_noise_scaling: x / (1 - sigma_last)), so a high-sigmas run can be
+            # chained into a low-sigmas run. A schedule ending at sigma 0 is unchanged.
+            sigma_last = float(sigma_tensor[-1].item())
+            if 0.0 < sigma_last < 1.0:
+                inv_scale = 1.0 / (1.0 - sigma_last)
+                video = video * inv_scale
+                audio = audio * inv_scale
             latent = {"samples": NestedTensor((video, audio))}
         finally:
             if progress_handler is not None:

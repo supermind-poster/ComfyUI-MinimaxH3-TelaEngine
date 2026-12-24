@@ -13,15 +13,18 @@ Nodes:
   draft latent to a megapixel budget and packs per-clip in-context reference
   conditioning + the joint table for the IC LoRA refine through
   ``TelaH3Sampler``. The layout input is optional.
-* ``TelaH3Sampler`` — the sampler face (KSampler replacement): repacks the
-  ComfyUI conditioning + AV latent (incl. its noise_mask — pinned/held steps
-  are preserved) into a Tela DiT ``request.safetensors``, runs the full Tela
-  DiT with ``decode=off``, and returns the denoised AV latent for the native
-  ``VAEDecode``. Supports T2VA, Ref2VA
-  (``minimax_refs``) and FL2VA guides (``minimax_keyframes``); CFG is B3.
+* ``TelaH3Sampler`` — the sampler face (KSampler replacement): takes the Tela
+  config, conditioning, AV latent, ``tela_sampler`` (sampler name) and a
+  standard ``sigmas`` tensor; repacks them into a Tela DiT
+  ``request.safetensors``, runs the full Tela DiT with ``decode=off``, and
+  returns the denoised AV latent for the native ``VAEDecode``. Supports T2VA,
+  Ref2VA and FL2VA guides; noise_mask pins are preserved.
+* ``TelaBasicScheduler`` — ComfyUI-style BasicScheduler producing a standard
+  SIGMAS tensor on the H3 flow grid (scheduler, steps, denoise, video_shift).
+* ``TelaH3ContextWindows`` — window settings carried on the TELA_CONFIG
+  (comfy/per-step engine windows, obvpm per-clip outer windows, or auto).
 * ``TelaSamplerSelector`` / ``TelaSchedulerSelector`` — plain name pickers;
-  connect their outputs to the sampler's ``sampler_name`` / ``scheduler``
-  inputs.
+  connect their outputs to ``tela_sampler`` / the scheduler's ``scheduler``.
 * ``TelaH3LatentInfo`` — H3 latent geometry readout (frames/width/height and
   megapixel-converted sizes) for upscale/resize setup.
 
@@ -38,6 +41,8 @@ import logging
 from comfy_api.latest import ComfyExtension
 
 from .nodes import (
+    TelaBasicScheduler,
+    TelaH3ContextWindows,
     TelaH3LatentInfo,
     TelaH3LoadDiffusion,
     TelaH3LoadLoraStack,
@@ -101,7 +106,8 @@ class TelaEngineExtension(ComfyExtension):
 
     async def get_node_list(self):
         return [TelaH3LatentInfo, TelaH3LoadDiffusion, TelaH3LoadLoraStack, TelaH3Preview,
-                TelaH3RefinerEncode, TelaH3Sampler, TelaSamplerSelector, TelaSchedulerSelector]
+                TelaH3RefinerEncode, TelaH3Sampler, TelaBasicScheduler, TelaH3ContextWindows,
+                TelaSamplerSelector, TelaSchedulerSelector]
 
 
 async def comfy_entrypoint() -> TelaEngineExtension:

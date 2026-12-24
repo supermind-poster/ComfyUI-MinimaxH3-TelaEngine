@@ -12,10 +12,16 @@ mid-sampling across requests).
 """
 from __future__ import annotations
 
+import math
+
 FPS = 24
 AUDIO_LATENT_FPS = 40
 FRAME_RESCALE = 5.0 / 3.0
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
+FRAMES_PER_GROUP = 17
+FRAME_BASE = 5
+LATENTS_PER_GROUP = 5
+LATENT_BASE = 2
 
 
 def frame_at_latent(k: int) -> int:
@@ -99,3 +105,80 @@ def pyramid_weights(length: int, overlap: int, is_first: bool, is_last: bool) ->
         for i in range(o):
             w[length - 1 - i] = min(w[length - 1 - i], (i + 1) / (o + 1))
     return w
+
+
+def clip_shaped(length: int) -> int:
+    """Nearest H3 clip-shaped window length: 5j+2 latent steps (j >= 1).
+
+    H3's latent grid runs in cycles of five steps covering (1,4,4,4,4) frames,
+    and a clip's latent is 5k+2 steps from cycle phase 0. A window of the same
+    shape matches what the model was trained on."""
+    j = max(1, int(round((int(length) - LATENT_BASE) / float(LATENTS_PER_GROUP))))
+    return j * LATENTS_PER_GROUP + LATENT_BASE
+
+
+def static_windows(total: int, length: int, overlap: int) -> list[tuple[int, int]]:
+    """Fixed windows over `total` latent steps, OBVPM-style cycle alignment.
+
+    Starts sit on the 5-step cycle, gaps are at most length-overlap and are
+    spread as evenly as the cycle allows, and the final window is stretched to
+    `total` rather than started off the cycle. Single window when it fits."""
+    if total <= length:
+        return [(0, total)]
+    g = LATENTS_PER_GROUP
+    last = ((total - length) // g) * g
+    stride = max(g, ((length - overlap) // g) * g)
+    units = last // g
+    gaps = math.ceil(units / (stride // g))
+    if gaps == 0:
+        return [(0, total)]
+    base, extra = divmod(units, gaps)
+    starts = [0]
+    for i in range(gaps):
+        starts.append(starts[-1] + (base + (1 if i < extra else 0)) * g)
+    windows = [(st, st + length) for st in starts]
+    windows[-1] = (starts[-1], total)
+    return windows
+
+
+def anchored_windows(total: int, length: int, overlap: int, spans, owners) -> list[tuple[int, int, int]]:
+    """Per-clip anchored windows [(start, end, clip_owner)] over `total` steps.
+
+    Ported from OBVPM's H3 Context Windowing: each clip gets its own run of
+    `static_windows` over the rows the cut shows from it, from its raw span
+    start to the junction where the next clip takes over (its first owned
+    step). Adjacent runs overlap only over the next clip's held head; a run
+    shorter than `overlap` at the hand-over is stretched (clip-shaped) within
+    the next clip. Falls back to one static grid when the table is empty."""
+    first_owned: dict[int, int] = {}
+    for t, j in enumerate(owners or ()):
+        j = int(j)
+        if j >= 0 and j not in first_owned:
+            first_owned[j] = t
+    if not first_owned:
+        return [(s, e, 0) for s, e in static_windows(total, length, overlap)]
+    span_end = {}
+    for i in first_owned:
+        if i < len(spans):
+            span_end[i] = int(spans[i][0]) + int(spans[i][1])
+    start = {i: max(0, int(spans[i][0])) if i < len(spans) else first_owned[i] for i in first_owned}
+    order = sorted(first_owned, key=lambda i: (start[i], i))
+    out: list[tuple[int, int, int]] = []
+    g = LATENTS_PER_GROUP
+    for pos, i in enumerate(order):
+        a = start[i]
+        later = [first_owned[j] for j in order[pos + 1:] if first_owned[j] > a]
+        b = min(later) if later else total
+        nxt = order[pos + 1] if pos + 1 < len(order) else None
+        if nxt is not None and b - start[nxt] < overlap:
+            k = max(overlap, b - start[nxt])
+            while (start[nxt] + k - a) % g != LATENT_BASE:
+                k += 1
+            cap = span_end.get(nxt, total)
+            b = min(start[nxt] + k, cap, total)
+        b = min(b, total)
+        if b <= a:
+            continue
+        for s, e in static_windows(b - a, length, overlap):
+            out.append((a + s, a + e, i))
+    return out or [(s, e, 0) for s, e in static_windows(total, length, overlap)]

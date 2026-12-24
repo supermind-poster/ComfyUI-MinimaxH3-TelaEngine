@@ -35,30 +35,43 @@ not set explicitly and no `COMFYUI_MODELS`/`TELA_MODELS` env), LoRAs, then
   `models/h3_adaln/ported/`, alpha/rank scale baked in) and strips ComfyUI
   metadata blobs (`*.config`) that would otherwise misclassify the file.
 
-### Windowing (sampler)
+### Windowing (Tela H3 Context Windows)
 
-Three layers can be active at once; they compose outer→inner:
+Windowing settings live on the `TELA_CONFIG`, set by the separate
+**Tela H3 Context Windows** node chained after the LoRA stack and before
+the sampler (`Load Diffusion -> LoRA Stack -> Context Windows -> Sampler`).
+Its first input is `type`:
 
-1. **Manual outer windows** — `window_seconds > 0`: fixed-size sliding
-   windows on the ComfyUI side. Video overlaps blend with pyramid weights
-   (computed from each window's *actual* overlap with its neighbours), audio
-   is placed per window, one shared noise draw serves all windows so
-   overlapping frames carry identical noise.
-2. **Auto outer windows (default, `window_seconds = 0`)** — with a
-   multi-clip joint table (`obvpm_h3_joint` with >1 conditioning), windows
-   are anchored per clip run (obvpm-style): a window starts at its clip's
-   raw span start and ends at the next clip's junction (first step that clip
-   owns). Neighbouring windows therefore overlap only over held heads —
-   rows both clips contain identically (extend/prepend pins) — never across
-   a hard cut. A held head shorter than `overlap_seconds` stretches the
-   previous window into the next clip, capped at that clip's span end. Each
-   window renders under its owning clip's conditioning (text + refs).
-3. **Engine built-in windowing** — inside the engine, per request. With no
-   `window-frames` set it engages automatically only when a single pass
-   doesn't fit VRAM (window sizes 42/37/32/27/22/17/12 latent steps); set
-   `window-frames` / `window-overlap` / `window-blend=pin|average|warmup…`
-   via the loader's `extra_options` to control it directly. Without a joint
-   table the sampler sends one request and only this layer applies.
+- **`comfy`** — Tela's per-step engine windowing on one request, the closest
+  match to ComfyUI's MiniMax H3 Context Windows. `context_length` /
+  `context_overlap` are pixel frames on the `17n+5` grid (engine snaps to
+  `17j+5`, minimum 39); `window_blend` maps to the engine's
+  `window-blend` (`average` joint MultiDiffusion, `pin` sequential lock with
+  frozen overlap, `warmup` sequential warm-up then joint average, `auto`
+  engine choice); `sequential_steps` / `carry_frames` feed warmup/pin;
+  `window_rope` = `local|global`. `average` / `warmup` require a 0-history
+  sampler (`lcm`, `euler`, `piflow`, `res_2s`, `euler_ancestral`); multistep
+  samplers only accept `pin`. Works with a single conditioning (the engine
+  windowed path uses one request's conditioning).
+- **`obvpm`** — outer per-clip anchored windows (ported from OBVPM's H3
+  Context Windowing). `window_seconds` → clip-shaped `5k+2` latent window,
+  `overlap_seconds`; with a multi-clip joint table (`obvpm_h3_joint`) each
+  clip gets its own run of windows over the rows it owns, anchored at its
+  junction, with the conditioning switched only over held heads (extend /
+  prepend pins), and long clips split by static cycle-aligned windows. With
+  ordinary single conditioning the same fields produce regular
+  cycle-aligned sliding windows. Each window is a separate Tela render;
+  overlaps blend with pyramid weights computed from the actual overlaps, one
+  shared noise draw keeps overlap noise identical, audio is placed per
+  window.
+- **`auto`** (default) — `obvpm` when the conditioning carries a multi-clip
+  joint table, otherwise `comfy`.
+
+With no Context Windows node on the config the sampler keeps the old
+default: a multi-clip joint timeline windows per clip (one anchored window
+per clip, held-head cap 1.25 s); everything else sends one request and the
+engine's own auto-windowing engages only when a single pass does not fit
+VRAM (engine window sizes 42/37/32/27/22/17/12 latent steps).
 
 Extend vs prepend vs splice, in table terms: an *extend* clip's raw span
 starts before its junction inside the parent (held head before the junction,
@@ -149,27 +162,26 @@ full path yourself.
 KSampler replacement. Repacks conditioning + AV latent into a Tela DiT
 request, runs the full DiT with `decode=off`, returns the denoised AV latent
 for the stock `VAEDecode`. Supports T2VA, Ref2VA (`minimax_refs`) and FL2VA
-(`minimax_keyframes`). No CFG widget (MiniMax H3 has none).
+(`minimax_keyframes`). No CFG widget (MiniMax H3 has none). Sampling setup
+is external: the sampler selection and the SIGMAS schedule come in as inputs.
 
 | Input | Type | Default | Purpose |
 |---|---|---|---|
-| `tela` | TELA_CONFIG | — | Loader/LoRA-stack config. |
+| `tela` | TELA_CONFIG | — | Loader/LoRA-stack/Context-Windows config. |
 | `positive` | CONDITIONING | — | Single conditioning (text states + tags + refs/keyframes; multi-entry scheduled conditioning is rejected). |
-| `latent_image` | LATENT | — | MiniMax H3 AV latent (nested video+audio). Denoise 1.0 starts from noise; < 1.0 refines this latent; `noise_mask` steps are preserved. |
+| `latent_image` | LATENT | — | MiniMax H3 AV latent (nested video+audio). Full schedule (sigma0=1) starts from noise; a partial schedule starts from the input latent noised to `sigmas[0]`; `noise_mask` steps are preserved. |
 | `seed` | int | 0 | Noise seed. |
-| `sampler_name` | combo | `euler` | Tela denoising sampler consuming the scheduler's sigmas (`lcm`, `euler`, `piflow`, `res_multistep`, `res_2s`, `er_sde`, `euler_ancestral`, `dpmpp_2m`, `dpmpp_2m_sde`, `dpmpp_3m_sde`). |
-| `scheduler` | combo | `simple` | ComfyUI schedule list built on the H3 AV flow grid (shift = `video_shift`). Ignored when `manual` is on. |
-| `sigmas` | string | *(empty)* | Descending sigma list (comma/whitespace separated), used when `manual` is on. |
-| `manual` | bool | false | On: use `sigmas` (steps/denoise ignored; step count follows the list). |
-| `steps` | int | 8 | Sampling steps (ignored when `manual` is on). |
-| `denoise` | float | 1.0 | ComfyUI semantics: schedule tail from `sigma0 ≈ denoise` down to 0; < 1.0 starts from the noised input latent. Ignored when `manual` is on. |
-| `video_shift` | float | 12.0 | Video-grid flow shift (`shift_video`). |
+| `tela_sampler` | combo | `euler` | Tela denoising sampler (`lcm`, `euler`, `piflow`, `res_multistep`, `res_2s`, `er_sde`, `euler_ancestral`, `dpmpp_2m`, `dpmpp_2m_sde`, `dpmpp_3m_sde`). Connect `Tela Sampler Selector` or pick directly. |
+| `sigmas` | SIGMAS | — | Standard descending SIGMAS tensor from `Tela Basic Scheduler`, a ComfyUI scheduler, `SplitSigmas`/`SplitSigmasDenoise`, `ManualSigmas`, etc. Step count is `len(sigmas)-1`. A schedule ending above 0 gets ComfyUI's inverse noise scaling (`x / (1 - sigma_last)`) so high-sigmas output can be chained into a low-sigmas pass. |
+| `video_shift` | float | 12.0 | Video-grid flow shift (`shift_video`); match the scheduler's `video_shift`. |
 | `audio_shift` | float | 3.0 | Audio-grid flow shift (`shift_audio`); `audio_scale = video_shift / audio_shift`. |
-| `window_seconds` | float | 0.0 | Outer windowing size. `0` = auto (anchored per-clip windows for joint timelines; single request otherwise, engine windowing applies). `> 0` = manual fixed windows. |
-| `overlap_seconds` | float | 1.25 | Manual-mode blend overlap (< `window_seconds`); auto-mode held-head extension cap. |
 | `preview` | TELA_PREVIEW (opt.) | — | TAE preview from `Tela H3 Preview`. Unconnected/bypassed = off. |
 
 Output: `LATENT` — denoised AV latent (nested video+audio) for `VAEDecode`.
+
+Windowing comes from `Tela H3 Context Windows` on the config (see the
+shared section above); with no context node the sampler falls back to the
+auto behaviour described there.
 
 The terminal gets a one-line progress bar redrawn in place on every completed
 step: `[tela] [####..............] 3/8  37% | last 1.24s | total 3.71s | eta 6.2s`
@@ -178,21 +190,56 @@ step: `[tela] [####..............] 3/8  37% | last 1.24s | total 3.71s | eta 6.2
 windowing labels each run `[win i/N]`. With preview connected, each step also
 plays as a live 128px animation in the web progress preview (see *Preview*).
 
+## Tela Basic Scheduler (`TelaBasicScheduler`)
+
+ComfyUI's BasicScheduler for Tela: same `scheduler` / `steps` / `denoise`
+semantics, built on the H3 AV flow grid with `video_shift` instead of a MODEL
+input, outputting a plain `SIGMAS` tensor for any SIGMAS-consuming node.
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
+| `scheduler` | combo | `simple` | ComfyUI scheduler list (`simple`, `sgm_uniform`, `karras`, …); `simple` matches Tela's shifted knots. |
+| `steps` | int | 20 | Sampling steps; output has `steps+1` sigmas. |
+| `denoise` | float | 1.0 | BasicScheduler semantics: 1.0 = full schedule; < 1.0 = longer schedule tail; 0 = empty sigmas. |
+| `video_shift` | float | 12.0 | H3 video flow shift of the schedule grid (match sampler's `video_shift`). |
+
+Output: `SIGMAS` — standard float32 tensor, usable with `SplitSigmas`,
+`SplitSigmasDenoise`, `FlipSigmas`, etc.
+
+## Tela H3 Context Windows (`TelaH3ContextWindows`)
+
+Windowing settings node; takes `TELA_CONFIG` from Load Diffusion / LoRA
+stack and outputs the same config with a `context_windows` section that
+`Tela H3 Sampler` reads. Chain it after the LoRA stack and before the
+sampler.
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
+| `tela` | TELA_CONFIG | — | Config to attach window settings to. |
+| `type` | combo | `auto` | `auto`: obvpm when the conditioning has a multi-clip joint table, else comfy. `comfy`: Tela per-step engine windows. `obvpm`: outer per-clip anchored windows. |
+| `context_length` | int (frames) | 124 | `comfy`: window length in frames, 17n+5 grid (min 39; engine snaps to 17j+5). |
+| `context_overlap` | int (frames) | 39 | `comfy`: overlap in frames (17n+5, < length). |
+| `window_blend` | combo | `auto` | `comfy`: `auto`, `average` (joint MultiDiffusion), `pin` (sequential lock, all samplers), `warmup` (sequential warm-up then joint average; 0-history samplers only). |
+| `sequential_steps` | int | 0 | `comfy`/warmup: sequential warm-up steps; 0 = engine auto. |
+| `carry_frames` | int (frames) | 5 | `comfy`/pin+warmup: carried frames (5, 22, 39, …). |
+| `window_rope` | combo | `local` | `comfy`: `local` resets positional time per window, `global` is continuous. |
+| `window_seconds` | float | 5.0 | `obvpm`: outer window length in seconds (clip-shaped 5k+2 latent steps). |
+| `overlap_seconds` | float | 1.25 | `obvpm`: outer window overlap in seconds (< window_seconds). |
+
+Output: `TELA_CONFIG` (a copy with `context_windows` attached).
+
 ## Tela Sampler Selector (`TelaSamplerSelector`)
 
-Plain name picker. One combo input (`sampler_name`, same list/enumeration
-as the sampler's), one COMBO output named `sampler_name` — wire it straight
-into `Tela H3 Sampler`'s `sampler_name` input (convert the widget to an
-input socket first). Use it when the same name should feed several samplers
-or be driven from one place. No other behaviour — the sampler node itself is
-unchanged.
+Plain name picker. One combo input (`sampler_name`, same list as the
+sampler's), one COMBO output named `tela_sampler` — wire it into
+`Tela H3 Sampler`'s `tela_sampler` input. Use it when one selection should
+feed several samplers or be driven from one place.
 
 ## Tela Scheduler Selector (`TelaSchedulerSelector`)
 
-Same idea for schedules: one combo input (`scheduler`, ComfyUI's scheduler
-list) and one COMBO output named `scheduler` for the sampler's `scheduler`
-input. Manual-sigma mode remains a sampler-side toggle (`manual` + `sigmas`
-widgets); the selector only carries the schedule name.
+Plain name picker for schedules: one combo input (`scheduler`, ComfyUI's
+scheduler list) and one COMBO output `scheduler` for `Tela Basic Scheduler`'s
+`scheduler` input (or the `scheduler` widget of another scheduler node).
 
 ## Tela H3 Preview (`TelaH3Preview`)
 
