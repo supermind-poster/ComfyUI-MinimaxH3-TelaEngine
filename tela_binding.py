@@ -423,6 +423,7 @@ class TelaEngine:
         self._options = list(options)
         self._progress_cb = None
         self._progress_handler = None
+        self._pending_interrupt = None
 
     def set(self, options: list[str]) -> None:
         with self._lock:
@@ -440,8 +441,15 @@ class TelaEngine:
         The handler receives a plain dict per tela_progress_event (see
         progress_event_to_dict): stage/step/block counters plus, on
         STAGE_STEP_X0 events, a copied ``preview_rgb`` frame when the engine's
-        TAE preview produced one. Handler exceptions are swallowed — a broken
-        UI hook must never crash the render thread.
+        TAE preview produced one. Ordinary handler exceptions are swallowed —
+        a broken UI hook must never crash the render thread.
+
+        BaseException from the handler is different: ComfyUI raises
+        InterruptProcessingException (a BaseException) to cancel a running
+        prompt. It must not cross the C callback boundary (ctypes prints
+        "Exception ignored" and drops it), so it is caught here, the engine's
+        cancel flag is set immediately, and render() re-raises the same
+        exception on the calling thread once tela_render returns.
         """
         with self._lock:
             if not getattr(self, "_handle", None):
@@ -454,10 +462,23 @@ class TelaEngine:
                 return
 
             def _cb(ctx, ev_ptr):
+                if self._pending_interrupt is not None:
+                    # Interrupt already requested: ignore further events while
+                    # the engine unwinds its cancellation path.
+                    return
                 try:
                     handler(progress_event_to_dict(ev_ptr))
                 except Exception:
                     pass
+                except BaseException as exc:
+                    # ComfyUI interrupt / KeyboardInterrupt: remember it for
+                    # render() to re-raise, and signal tela_cancel so the C++
+                    # render stops at its next cancellation checkpoint.
+                    self._pending_interrupt = exc
+                    try:
+                        self.cancel()
+                    except Exception:
+                        pass
 
             # Keep the CFUNCTYPE alive for as long as the engine may call it.
             self._progress_cb = TelaProgressFn(_cb)
@@ -468,7 +489,14 @@ class TelaEngine:
         lib = get_library()
         outputs = TelaOutputs()
         with self._lock:
+            self._pending_interrupt = None
             rc = lib.lib.tela_render(self._handle, ctypes.byref(inputs), ctypes.byref(outputs))
+            pending, self._pending_interrupt = self._pending_interrupt, None
+            if pending is not None:
+                # Raised on the render thread, not inside the ctypes callback:
+                # ComfyUI's execution loop catches InterruptProcessingException
+                # here and marks the prompt interrupted.
+                raise pending
             if rc != 0:
                 err = lib.lib.tela_error(self._handle)
                 raise TelaError(f"tela_render failed: {err.decode('utf-8', 'replace') if err else 'unknown error'}")

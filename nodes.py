@@ -503,13 +503,21 @@ def _make_progress_handler(total_steps: int, engine=None, total_renders: int = 1
     otherwise encode a single still PIL frame itself. Without the buffer, a
     single 128px JPEG thumbnail from the event's mid frame is sent. Registering
     this handler also enables the engine-side preview fetch. ``total_renders``
-    > 1 (outer windowing) labels the bars ``[win i/N]``. Handler exceptions are
-    swallowed — a broken UI hook must never crash the render thread.
+    > 1 (outer windowing) labels the bars ``[win i/N]``. Ordinary handler
+    exceptions are swallowed — a broken UI hook must never crash the render
+    thread. ComfyUI's interrupt (InterruptProcessingException, raised by
+    throw_exception_if_processing_interrupted at each engine event) is a
+    BaseException: it propagates to the binding callback, which calls
+    tela_cancel and re-raises it on the render thread.
     """
     pbar = ProgressBar(max(1, int(total_steps)))
     console = _ConsoleProgress(total_renders=total_renders)
 
     def handler(ev: dict) -> None:
+        # Check every engine event (not just throttled ProgressBar updates) so
+        # an interrupt cancels the run before more preview work is done.
+        import comfy.model_management
+        comfy.model_management.throw_exception_if_processing_interrupted()
         try:
             stage = ev.get("stage")
             steps = int(ev.get("steps") or total_steps or 1)
