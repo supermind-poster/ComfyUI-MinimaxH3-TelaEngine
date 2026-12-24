@@ -10,7 +10,7 @@ Run **MiniMax H3** through the [Tela](https://github.com/sfumato-ai/tela) C++/CU
 |---|---|
 | `Tela H3 Load Diffusion` | Checkpoint dropdown + engine optimisation options → opaque config. |
 | `Tela H3 Load LoRA Stack` | Chainable LoRA rows (name/strength/enabled) appended to the config. |
-| `Tela H3 Context Windows` | Windowing settings on the config: `comfy` (Tela per-step engine windows), `obvpm` (per-clip anchored outer windows) or `auto`. |
+| `Tela H3 Context Windows` | Windowing settings on the config with type-driven UI: `off` (pass-through), `comfy` (Tela per-step engine windows), `obvpm` (per-clip anchored outer windows) or `auto`. |
 | `Tela Basic Scheduler` | ComfyUI BasicScheduler for Tela: scheduler/steps/denoise/`video_shift` → standard `SIGMAS` tensor. |
 | `Tela H3 Sampler` | KSampler replacement: conditioning + AV latent + `tela_sampler` + `sigmas` → Tela DiT run → denoised AV latent for stock `VAEDecode`. |
 | `Tela Sampler Selector` / `Tela Scheduler Selector` | Plain name pickers; COMBO outputs for the sampler's `tela_sampler` / the scheduler's `scheduler` inputs. |
@@ -33,9 +33,11 @@ MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────
 - **Sampler choice is external too**: `tela_sampler` input (COMBO; connect `Tela Sampler Selector` or pick directly).
 - **Masks/pins**: the latent's `noise_mask` (e.g. OBVPM pins) is honoured — masked steps are preserved exactly, in both video and audio.
 - **Windowing** is configured by `Tela H3 Context Windows` on the config:
+  - *off*: passes the config through untouched, as if the node were bypassed (no window settings attached).
   - *comfy*: Tela's per-step engine windowing on one request — `context_length`/`context_overlap` in frames (`17n+5`), `window_blend` (`auto` / `average` / `pin` / `warmup`), `sequential_steps` / `carry_frames`, `window_rope` (`local`/`global`). `average`/`warmup` need a 0-history sampler; multistep samplers use `pin`.
   - *obvpm*: per-clip anchored outer windows on the OBVPM joint timeline (window/overlap in seconds, clip-shaped 5k+2 steps, conditioning switches only over held heads), regular sliding windows for ordinary conditioning.
   - *auto* (default): `obvpm` when the conditioning carries a multi-clip joint table, otherwise `comfy`.
+  - The node only shows the settings of the selected type (`off` shows none; `auto` shows both groups).
   - Without the node, the sampler falls back to the old auto behaviour: one anchored window per clip on a multi-clip joint timeline; engine auto-windowing for single-pass VRAM shortfalls only.
 - **Preview**: with a TAEH3 decoder wired in, each step's decoded frames play as a live looping animation (128px APNG) in the sampler's progress preview. Unconnected/bypassed preview = off (explicit, not the engine's auto default).
 - **Options are self-contained per run**: every render starts with `reset=on` (the engine otherwise merges `tela_set` options into the previous run, leaking toggles like step-cache or old LoRAs across runs).

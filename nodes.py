@@ -1604,83 +1604,113 @@ class TelaBasicScheduler(io.ComfyNode):
         return io.NodeOutput(sigma_tensor.detach().to(device="cpu", dtype=torch.float32))
 
 
+def _context_window_comfy_inputs() -> list:
+    return [
+        io.Int.Input("context_length", default=124, min=39, max=100000, step=17, optional=True,
+                     tooltip="comfy: window length in pixel frames on the 17n+5 grid (124 default; Tela snaps to 17j+5, minimum 39)."),
+        io.Int.Input("context_overlap", default=39, min=5, max=100000, step=17, optional=True,
+                     tooltip="comfy: overlap in pixel frames (17n+5, smaller than context_length)."),
+        io.Combo.Input("window_blend", options=["auto", "average", "pin", "warmup"], default="auto", optional=True,
+                       tooltip="comfy: per-step blend: auto, average (joint MultiDiffusion), pin (sequential lock, works with all samplers), warmup (sequential warm-up then joint average; 0-history samplers only)."),
+        io.Int.Input("sequential_steps", default=0, min=0, max=1000, optional=True,
+                     tooltip="comfy/warmup: number of sequential warm-up steps; 0 = engine auto."),
+        io.Int.Input("carry_frames", default=5, min=5, max=100000, step=17, optional=True,
+                     tooltip="comfy/pin+warmup: frames carried from the previous window (5, 22, 39, ...)."),
+        io.Combo.Input("window_rope", options=["local", "global"], default="local", optional=True,
+                       tooltip="comfy: window RoPE time clock: local resets positional time per window, global keeps one continuous timeline clock."),
+    ]
+
+
+def _context_window_obvpm_inputs() -> list:
+    return [
+        io.Float.Input("window_seconds", default=5.0, min=0.1, max=600.0, step=0.25, optional=True,
+                       tooltip="obvpm: outer window length in seconds (rounded to clip-shaped 5k+2 latent steps, anchored per clip on joint timelines; regular sliding windows otherwise)."),
+        io.Float.Input("overlap_seconds", default=1.25, min=0.0, max=600.0, step=0.25, optional=True,
+                       tooltip="obvpm: outer window overlap in seconds."),
+    ]
+
+
+def _context_sel(sel: dict, key: str, default):
+    v = sel.get(key) if isinstance(sel, dict) else None
+    return default if v is None else v
+
+
 class TelaH3ContextWindows(io.ComfyNode):
     @classmethod
     def define_schema(cls):
+        comfy = _context_window_comfy_inputs()
+        obvpm = _context_window_obvpm_inputs()
+        both = _context_window_comfy_inputs() + _context_window_obvpm_inputs()
         return io.Schema(
             node_id="TelaH3ContextWindows",
             display_name="Tela H3 Context Windows",
             category=CATEGORY,
             description=(
                 "Context-window settings for Tela H3 Sampler; place between Tela H3 Load LoRA Stack and "
-                "Tela H3 Sampler. type=comfy uses Tela's per-step engine windowing on one request "
-                "(window size/overlap in frames, blend mode, rope); type=obvpm uses per-clip anchored outer "
-                "windows on the OBVPM joint timeline (window length/overlap in seconds). type=auto picks "
-                "obvpm when the conditioning carries a multi-clip joint table and comfy otherwise."
+                "Tela H3 Sampler. The node only shows the settings of the selected type. type=off passes "
+                "the config through untouched (as if this node were bypassed) and shows no extra settings. "
+                "type=comfy uses Tela's per-step engine windowing on one request (window size/overlap in "
+                "frames, blend mode, rope); type=obvpm uses per-clip anchored outer windows on the OBVPM "
+                "joint timeline (window length/overlap in seconds). type=auto (default) shows both groups "
+                "and picks obvpm when the conditioning carries a multi-clip joint table, comfy otherwise."
             ),
             inputs=[
                 io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack."),
-                io.Combo.Input("type", options=["auto", "comfy", "obvpm"], default="auto",
-                               tooltip="auto: obvpm when the conditioning has a multi-clip OBVPM joint table, else comfy. comfy: Tela engine per-step windows for standard conditioning. obvpm: outer per-clip anchored windows."),
-                io.Int.Input("context_length", default=124, min=39, max=100000, step=17,
-                             tooltip="comfy: window length in pixel frames on the 17n+5 grid (124 default; Tela snaps to 17j+5, minimum 39)."),
-                io.Int.Input("context_overlap", default=39, min=5, max=100000, step=17,
-                             tooltip="comfy: overlap in pixel frames (17n+5, smaller than context_length)."),
-                io.Combo.Input("window_blend", options=["auto", "average", "pin", "warmup"], default="auto",
-                               tooltip="comfy: per-step blend: auto, average (joint MultiDiffusion), pin (sequential lock, works with all samplers), warmup (sequential warm-up then joint average; 0-history samplers only)."),
-                io.Int.Input("sequential_steps", default=0, min=0, max=1000,
-                             tooltip="comfy/warmup: number of sequential warm-up steps; 0 = engine auto."),
-                io.Int.Input("carry_frames", default=5, min=5, max=100000, step=17,
-                             tooltip="comfy/pin+warmup: frames carried from the previous window (5, 22, 39, ...)."),
-                io.Combo.Input("window_rope", options=["local", "global"], default="local",
-                               tooltip="comfy: window positional time: local resets per window, global keeps continuous time."),
-                io.Float.Input("window_seconds", default=5.0, min=0.1, max=600.0, step=0.25,
-                               tooltip="obvpm: outer window length in seconds (rounded to clip-shaped 5k+2 latent steps, anchored per clip on joint timelines; regular sliding windows otherwise)."),
-                io.Float.Input("overlap_seconds", default=1.25, min=0.0, max=600.0, step=0.25,
-                               tooltip="obvpm: outer window overlap in seconds."),
+                io.DynamicCombo.Input("type", options=[
+                    io.DynamicCombo.Option("auto", both),
+                    io.DynamicCombo.Option("off", []),
+                    io.DynamicCombo.Option("comfy", comfy),
+                    io.DynamicCombo.Option("obvpm", obvpm),
+                ], tooltip="off: pass the config through untouched (bypass this node; automation-friendly). auto: obvpm when the conditioning has a multi-clip OBVPM joint table, else comfy. comfy: Tela engine per-step windows for standard conditioning. obvpm: outer per-clip anchored windows. The node only shows the settings of the selected type."),
             ],
             outputs=[io.Custom(TELA_CONFIG_TYPE).Output(display_name="tela")],
         )
 
     @classmethod
-    def execute(cls, tela, type="auto", context_length=124, context_overlap=39,
-                window_blend="auto", sequential_steps=0, carry_frames=5, window_rope="local",
-                window_seconds=5.0, overlap_seconds=1.25):
+    def execute(cls, tela, type="auto"):
         if not isinstance(tela, dict) or "options" not in tela:
             raise TelaError("TelaH3ContextWindows expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
-        mode = (type or "auto").strip().lower()
-        if mode not in ("auto", "comfy", "obvpm"):
-            raise TelaError(f"Tela H3 Context Windows: unknown type {mode!r}; choose auto, comfy or obvpm")
-        cl = int(context_length)
-        co = int(context_overlap)
-        if cl < 39:
-            raise TelaError("Tela H3 Context Windows: context_length must be >= 39 frames (17n+5 grid).")
-        if co < 0 or co >= cl:
-            raise TelaError("Tela H3 Context Windows: context_overlap must be >= 0 and smaller than context_length.")
-        blend = (window_blend or "auto").strip().lower()
-        if blend not in ("auto", "average", "pin", "warmup"):
-            raise TelaError(f"Tela H3 Context Windows: unknown window_blend {blend!r}")
-        rope = (window_rope or "local").strip().lower()
-        if rope not in ("local", "global"):
-            raise TelaError(f"Tela H3 Context Windows: unknown window_rope {rope!r}")
-        ws = float(window_seconds)
-        ov = float(overlap_seconds)
-        if ws <= 0.0:
-            raise TelaError("Tela H3 Context Windows: window_seconds must be > 0")
-        if ov < 0.0 or ov >= ws:
-            raise TelaError("Tela H3 Context Windows: overlap_seconds must be >= 0 and smaller than window_seconds.")
+        sel = type if isinstance(type, dict) else {"type": type}
+        mode = str(sel.get("type") or "auto").strip().lower()
+        if mode not in ("auto", "off", "comfy", "obvpm"):
+            raise TelaError(f"Tela H3 Context Windows: unknown type {mode!r}; choose auto, off, comfy or obvpm")
+        cw = {"type": mode}
+        if mode == "off":
+            # Pass the config through untouched, as if this node were bypassed:
+            # no windowing settings are attached, so the sampler behaves exactly
+            # as it does without a Context Windows node on the config.
+            return io.NodeOutput(dict(tela))
+        if mode in ("auto", "comfy"):
+            cl = int(_context_sel(sel, "context_length", 124))
+            co = int(_context_sel(sel, "context_overlap", 39))
+            if cl < 39:
+                raise TelaError("Tela H3 Context Windows: context_length must be >= 39 frames (17n+5 grid).")
+            if co < 0 or co >= cl:
+                raise TelaError("Tela H3 Context Windows: context_overlap must be >= 0 and smaller than context_length.")
+            blend = str(_context_sel(sel, "window_blend", "auto")).strip().lower()
+            if blend not in ("auto", "average", "pin", "warmup"):
+                raise TelaError(f"Tela H3 Context Windows: unknown window_blend {blend!r}")
+            rope = str(_context_sel(sel, "window_rope", "local")).strip().lower()
+            if rope not in ("local", "global"):
+                raise TelaError(f"Tela H3 Context Windows: unknown window_rope {rope!r}")
+            cw.update({
+                "context_length": cl,
+                "context_overlap": co,
+                "window_blend": blend,
+                "sequential_steps": max(0, int(_context_sel(sel, "sequential_steps", 0))),
+                "carry_frames": max(5, int(_context_sel(sel, "carry_frames", 5))),
+                "window_rope": rope,
+            })
+        if mode in ("auto", "obvpm"):
+            ws = float(_context_sel(sel, "window_seconds", 5.0))
+            ov = float(_context_sel(sel, "overlap_seconds", 1.25))
+            if ws <= 0.0:
+                raise TelaError("Tela H3 Context Windows: window_seconds must be > 0")
+            if ov < 0.0 or ov >= ws:
+                raise TelaError("Tela H3 Context Windows: overlap_seconds must be >= 0 and smaller than window_seconds.")
+            cw.update({"window_seconds": ws, "overlap_seconds": ov})
         cfg = dict(tela)
-        cfg["context_windows"] = {
-            "type": mode,
-            "context_length": cl,
-            "context_overlap": co,
-            "window_blend": blend,
-            "sequential_steps": max(0, int(sequential_steps)),
-            "carry_frames": max(5, int(carry_frames)),
-            "window_rope": rope,
-            "window_seconds": ws,
-            "overlap_seconds": ov,
-        }
+        cfg["context_windows"] = cw
         return io.NodeOutput(cfg)
 
 
@@ -1776,9 +1806,11 @@ class TelaH3Sampler(io.ComfyNode):
         has_multi_joint = bool(has_joint_conds and len(joint_table["conds"]) > 1)
         if ctx is not None:
             ctx_mode = str(ctx.get("type") or "auto").strip().lower()
-            if ctx_mode not in ("auto", "comfy", "obvpm"):
+            if ctx_mode not in ("auto", "off", "comfy", "obvpm"):
                 raise TelaError(f"Tela H3 Context Windows: unknown type {ctx_mode!r}")
-            if ctx_mode == "auto":
+            if ctx_mode == "off":
+                ctx_mode = None  # explicit off -> same as no Context Windows node
+            elif ctx_mode == "auto":
                 ctx_mode = "obvpm" if has_multi_joint else "comfy"
         if ctx_mode == "comfy":
             options.extend(_context_comfy_options(ctx))
@@ -1796,10 +1828,11 @@ class TelaH3Sampler(io.ComfyNode):
             if pairs:
                 outer_windows = [(s, e - s) for s, e, _ in pairs]
                 outer_owners = [int(j) for _, _, j in pairs]
-        else:
+        elif ctx_mode is None:
             # No context node on the config: keep the previous default — a
             # multi-clip OBVPM joint timeline windows per clip (anchored at its
             # junctions); everything else is one request with engine defaults.
+            # An explicit type=off on the Context Windows node skips this too.
             legacy_ov = _window_steps(1.25)
             auto = _joint_anchored_windows(joint_table, video_t, legacy_ov)
             if auto:

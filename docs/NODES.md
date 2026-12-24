@@ -40,8 +40,13 @@ not set explicitly and no `COMFYUI_MODELS`/`TELA_MODELS` env), LoRAs, then
 Windowing settings live on the `TELA_CONFIG`, set by the separate
 **Tela H3 Context Windows** node chained after the LoRA stack and before
 the sampler (`Load Diffusion -> LoRA Stack -> Context Windows -> Sampler`).
-Its first input is `type`:
+Its first input is `type` — a dynamic combo that only shows the settings of
+the selected type:
 
+- **`off`** — passes the config through untouched (as if the node were
+  bypassed) and shows no extra settings. Automation-friendly: the prompt
+  needs only `type: "off"`. The sampler then behaves exactly as it does with
+  no Context Windows node on the config (the legacy default below).
 - **`comfy`** — Tela's per-step engine windowing on one request, the closest
   match to ComfyUI's MiniMax H3 Context Windows. `context_length` /
   `context_overlap` are pixel frames on the `17n+5` grid (engine snaps to
@@ -49,7 +54,11 @@ Its first input is `type`:
   `window-blend` (`average` joint MultiDiffusion, `pin` sequential lock with
   frozen overlap, `warmup` sequential warm-up then joint average, `auto`
   engine choice); `sequential_steps` / `carry_frames` feed warmup/pin;
-  `window_rope` = `local|global`. `average` / `warmup` require a 0-history
+  `window_rope` = `local|global` (RoPE time clock: local resets positional
+  time per window, global keeps one continuous timeline clock — not
+  ComfyUI's `split_conds_to_windows`, which distributes multiple
+  conditionings across windows; per-clip conditioning switching lives in the
+  `obvpm` type below). `average` / `warmup` require a 0-history
   sampler (`lcm`, `euler`, `piflow`, `res_2s`, `euler_ancestral`); multistep
   samplers only accept `pin`. Works with a single conditioning (the engine
   windowed path uses one request's conditioning).
@@ -64,8 +73,14 @@ Its first input is `type`:
   overlaps blend with pyramid weights computed from the actual overlaps, one
   shared noise draw keeps overlap noise identical, audio is placed per
   window.
-- **`auto`** (default) — `obvpm` when the conditioning carries a multi-clip
-  joint table, otherwise `comfy`.
+- **`auto`** (default) — shows both groups and picks `obvpm` when the
+  conditioning carries a multi-clip joint table, otherwise `comfy`.
+
+The node's inputs are a V3 `DynamicCombo` (`COMFY_DYNAMICCOMBO_V3`): the UI
+renders only the settings of the chosen type (`off`: none; `comfy`: frame
+window settings; `obvpm`: seconds window settings; `auto`: both groups).
+In API prompts the nested settings are keyed `type.<name>` (e.g.
+`type.context_length`), and all of them are optional (defaults apply).
 
 With no Context Windows node on the config the sampler keeps the old
 default: a multi-clip joint timeline windows per clip (one anchored window
@@ -216,17 +231,28 @@ sampler.
 | Input | Type | Default | Purpose |
 |---|---|---|---|
 | `tela` | TELA_CONFIG | — | Config to attach window settings to. |
-| `type` | combo | `auto` | `auto`: obvpm when the conditioning has a multi-clip joint table, else comfy. `comfy`: Tela per-step engine windows. `obvpm`: outer per-clip anchored windows. |
+| `type` | dynamic combo | `auto` | `off`: pass the config through untouched (bypassed, no extra settings shown; automation-friendly). `auto`: show both groups, use `obvpm` when the conditioning has a multi-clip joint table, else `comfy`. `comfy`: show the frame-window settings; Tela per-step engine windows. `obvpm`: show the seconds-window settings; outer per-clip anchored windows. |
+
+Settings shown for `comfy` (and `auto`):
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
 | `context_length` | int (frames) | 124 | `comfy`: window length in frames, 17n+5 grid (min 39; engine snaps to 17j+5). |
 | `context_overlap` | int (frames) | 39 | `comfy`: overlap in frames (17n+5, < length). |
 | `window_blend` | combo | `auto` | `comfy`: `auto`, `average` (joint MultiDiffusion), `pin` (sequential lock, all samplers), `warmup` (sequential warm-up then joint average; 0-history samplers only). |
 | `sequential_steps` | int | 0 | `comfy`/warmup: sequential warm-up steps; 0 = engine auto. |
 | `carry_frames` | int (frames) | 5 | `comfy`/pin+warmup: carried frames (5, 22, 39, …). |
-| `window_rope` | combo | `local` | `comfy`: `local` resets positional time per window, `global` is continuous. |
+| `window_rope` | combo | `local` | `comfy`: window RoPE time clock — `local` resets positional time per window, `global` keeps one continuous timeline clock. |
+
+Settings shown for `obvpm` (and `auto`):
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
 | `window_seconds` | float | 5.0 | `obvpm`: outer window length in seconds (clip-shaped 5k+2 latent steps). |
 | `overlap_seconds` | float | 1.25 | `obvpm`: outer window overlap in seconds (< window_seconds). |
 
-Output: `TELA_CONFIG` (a copy with `context_windows` attached).
+Output: `TELA_CONFIG` (a copy with `context_windows` attached; `type=off`
+returns a copy of the input config without attaching anything).
 
 ## Tela Sampler Selector (`TelaSamplerSelector`)
 
