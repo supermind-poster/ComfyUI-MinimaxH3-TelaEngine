@@ -296,6 +296,8 @@ def normalize_keyframes(blocks) -> list[dict]:
     for blk in blocks or []:
         idx = blk.get("resolved_frame_index", blk.get("frame_index", 0))
         item = {"resolved_frame_index": int(idx), "latent": None, "audio_latent": None}
+        if blk.get("audio_frame_index") is not None:
+            item["audio_frame_index"] = float(blk["audio_frame_index"])
         if blk.get("latent") is not None:
             item["latent"] = _squeeze_batch_video(blk["latent"])
         if blk.get("audio_latent") is not None and int(blk["audio_latent"].shape[-1]) > 0:
@@ -402,7 +404,9 @@ def build_layout_and_cond(
                     f"keyframe latent geometry {z.shape[2]}x{z.shape[3]} != target {video_h}x{video_w}")
             add_video_segment(KIND_COND, z, base, VISUAL_AUG)
         if kf.get("audio_latent") is not None:
-            add_audio_segment(KIND_COND_AUDIO, kf["audio_latent"], base, target_w_low, target_w_high)
+            a_idx = kf.get("audio_frame_index", kf["resolved_frame_index"])
+            base_a = target_cursor + FRAME_RESCALE * float(a_idx)
+            add_audio_segment(KIND_COND_AUDIO, kf["audio_latent"], base_a, target_w_low, target_w_high)
 
     # --- references ---------------------------------------------------------------
     cursor = float(text_rows)
@@ -460,6 +464,7 @@ def synthesize_request(
     mask_audio: Optional[torch.Tensor] = None,   # [Ta] (or [32,2,Ta]) denoise mask
     noise_video: Optional[torch.Tensor] = None,  # override target noise (windowed runs share one full-video draw)
     noise_audio: Optional[torch.Tensor] = None,  # override target audio noise
+    prefix_noise_aug: float = 0.0,   # 0..0.5 asymmetric prefix noise augmentation for pinned frames
 ) -> dict[str, torch.Tensor]:
     """Assemble the full request tensor dict (see request.cpp read()).
 
@@ -506,6 +511,9 @@ def synthesize_request(
     shift_audio = float(shift_audio)
     if shift_video <= 0 or shift_audio <= 0:
         raise RequestSynthError("shift_video and shift_audio must be > 0")
+    prefix_noise_aug = float(prefix_noise_aug)
+    if not (prefix_noise_aug == prefix_noise_aug and 0.0 <= prefix_noise_aug <= 0.5):
+        raise RequestSynthError("prefix_noise_aug must be finite and in [0, 0.5]")
     # ComfyUI ModelSamplingAV.audio_scale == shift / audio_shift (comfy/model_sampling.py:365).
     audio_scale = shift_video / shift_audio
 
@@ -595,6 +603,8 @@ def synthesize_request(
         "shift_audio": torch.tensor(shift_audio, dtype=torch.float32),
         "guidance": guidance,
     }
+    if prefix_noise_aug > 0.0:
+        tensors["prefix_noise_aug"] = torch.tensor(prefix_noise_aug, dtype=torch.float32)
     return tensors
 
 

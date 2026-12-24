@@ -47,21 +47,39 @@ the selected type:
   bypassed) and shows no extra settings. Automation-friendly: the prompt
   needs only `type: "off"`. The sampler then behaves exactly as it does with
   no Context Windows node on the config (the legacy default below).
-- **`comfy`** — Tela's per-step engine windowing on one request, the closest
-  match to ComfyUI's MiniMax H3 Context Windows. `context_length` /
-  `context_overlap` are pixel frames on the `17n+5` grid (engine snaps to
-  `17j+5`, minimum 39); `window_blend` maps to the engine's
-  `window-blend` (`average` joint MultiDiffusion, `pin` sequential lock with
-  frozen overlap, `warmup` sequential warm-up then joint average, `auto`
-  engine choice); `sequential_steps` / `carry_frames` feed warmup/pin;
-  `window_rope` = `local|global` (RoPE time clock: local resets positional
-  time per window, global keeps one continuous timeline clock — not
-  ComfyUI's `split_conds_to_windows`, which distributes multiple
-  conditionings across windows; per-clip conditioning switching lives in the
-  `obvpm` type below). `average` / `warmup` require a 0-history
-  sampler (`lcm`, `euler`, `piflow`, `res_2s`, `euler_ancestral`); multistep
-  samplers only accept `pin`. Works with a single conditioning (the engine
-  windowed path uses one request's conditioning).
+- **`comfy`** — Tela's H3 context-window plan (`context_length` /
+  `context_overlap` in pixel frames on the `17n+5` grid; the window length is
+  snapped like Tela's `window-frames`, the stride follows Tela's
+  `choose_window_stride`, and a clip shorter than 12 latent steps / off the
+  5n+2 grid / fitting one window renders as a single request).
+  **Current engine limitation:** Tela's request mode does not run per-step
+  MultiDiffusion (`--window-frames` / `window-blend` / `window-rope` are
+  ignored for request-mode renders; the engine only windowed native CLI
+  renders). The pack therefore renders the plan as **outer windows**: one
+  request per window, all windows sharing one full-video noise draw (identical
+  noise over overlaps), each window carrying its own timeline slice of
+  video/audio, its own conditioning, and keyframes cropped to the window; the
+  window outputs are then fused with linear overlap ramps (video and audio;
+  audio slices follow Tela's window-audio bounds). This approximates
+  ComfyUI's H3 Context Windows layout, but it is **not** per-step blended
+  MultiDiffusion — seams can be softer/harder than the native Tela windowed
+  renderer.
+  `window_blend` (`auto`/`average`/`pin`/`warmup`), `sequential_steps`,
+  `carry_frames` and `window_rope` (`local`/`global`) are validated and traced
+  but **not applied** by this request-mode fallback; true per-step windowing
+  needs Tela request-mode windowing support.
+  `prefix_noise_aug` (0..0.5) *is* supported in request mode: pinned video
+  rows (`noise_mask` 0 / hard continue anchor) use pin timestep
+  `1 - min(aug, sigma)` instead of 0.999.
+  `split_cond` allows multiple conditioning entries (e.g. `Conditioning
+  Combine`): each window gets the conditioning selected by its center ratio
+  `(start + end - 1) / (2 * total_steps) * n_conds`, like ComfyUI's
+  `split_conds_to_windows`. It needs at least 2 windows (otherwise the
+  sampler raises). `split_mode=blend` fuses the whole window grid with linear
+  overlap ramps (adjacent conditioning regions cross-blend over their window
+  overlap); `split_mode=cut` blends inside each conditioning region and hard
+  cuts video at the next region's start, with a 4-tick audio crossfade. Each
+  window still runs as its own request (no per-step MultiDiffusion).
 - **`obvpm`** — outer per-clip anchored windows (ported from OBVPM's H3
   Context Windowing). `window_seconds` → clip-shaped `5k+2` latent window,
   `overlap_seconds`; with a multi-clip joint table (`obvpm_h3_joint`) each
@@ -84,9 +102,10 @@ In API prompts the nested settings are keyed `type.<name>` (e.g.
 
 With no Context Windows node on the config the sampler keeps the old
 default: a multi-clip joint timeline windows per clip (one anchored window
-per clip, held-head cap 1.25 s); everything else sends one request and the
-engine's own auto-windowing engages only when a single pass does not fit
-VRAM (engine window sizes 42/37/32/27/22/17/12 latent steps).
+per clip, held-head cap 1.25 s); everything else sends one request. Tela's
+request mode does not engage the engine's own VRAM auto-windowing either, so
+for long clips use `Tela H3 Context Windows` (comfy outer windows or obvpm)
+to keep each request small.
 
 Extend vs prepend vs splice, in table terms: an *extend* clip's raw span
 starts before its junction inside the parent (held head before the junction,
@@ -105,6 +124,13 @@ engine shapes (`[24,T,H,W]` video, `[32,2,Ta]` audio; accepts `[t]`, `[2,t]`,
 `[1,2,t]`, `[1,1,T,H,W]`, …). Mask `0` = preserve (the clean latent is held),
 `1` = generate. In windowed runs masks are sliced per window. Spectral mode
 rejects masked runs (it requires a pure-noise start).
+
+The optional `continue_latent` input adds a Tela-style `--extend` anchor: in
+hard mode it writes the anchor into the clean latent and pins its rows
+(`noise_mask` 0), and conflicts with a different pre-existing pin raise an
+error; the anchor rows are restored bit-exact after window blending and
+partial-sigma inverse scaling. Video-only / silent anchors need no audio
+grid alignment.
 
 ### VRAM lifecycle
 
@@ -150,7 +176,7 @@ Checkpoint + engine optimisation config. Output: `TELA_CONFIG`.
 | `cuda_graph` | combo | `off` | CUDA graph capture (`off` pairs with streamed blocks on small-VRAM cards). |
 | `step_cache` | combo | `off` | Step/block reuse cache: `reuse`, `tea`, `taylor`, `liteca`. `liteca` requires a recent `tela.dll`; older builds reject it. |
 | `vram_budget` | string | *(empty)* | e.g. `3gb`, `8gb`, `3.6` (bare number = GiB); empty = engine default. |
-| `extra_options` | string | *(empty)* | Raw Tela `key=value` options, space separated — e.g. engine windowing (`window-frames=241 window-overlap=24 window-blend=pin`), `reuse-blocks=4`, `attn=fp8`, explicit `models=`. |
+| `extra_options` | string | *(empty)* | Raw Tela `key=value` options, space separated — e.g. `reuse-blocks=4`, `attn=fp8`, explicit `models=`, or native-CLI windowing (`window-frames=241 window-overlap=24 window-blend=pin`; `window-*` options are ignored by request-mode renders — use `Tela H3 Context Windows`). |
 
 `quant_norm` / `attn_gate` / `mlp_gate` / `pdl` are automatic engine
 fusions — no widgets exist for them.
@@ -183,14 +209,15 @@ is external: the sampler selection and the SIGMAS schedule come in as inputs.
 | Input | Type | Default | Purpose |
 |---|---|---|---|
 | `tela` | TELA_CONFIG | — | Loader/LoRA-stack/Context-Windows config. |
-| `positive` | CONDITIONING | — | Single conditioning (text states + tags + refs/keyframes; multi-entry scheduled conditioning is rejected). |
+| `positive` | CONDITIONING | — | Single conditioning (text states + tags + refs/keyframes). Multiple entries (e.g. from `Conditioning Combine`) are accepted only with `Tela H3 Context Windows` `type=comfy`/`auto` and `split_cond` enabled (each window gets the entry selected by its center). Scheduled/multi-keyframe CLIP conditioning is not supported. |
 | `latent_image` | LATENT | — | MiniMax H3 AV latent (nested video+audio). Full schedule (sigma0=1) starts from noise; a partial schedule starts from the input latent noised to `sigmas[0]`; `noise_mask` steps are preserved. |
 | `seed` | int | 0 | Noise seed. |
 | `tela_sampler` | combo | `euler` | Tela denoising sampler (`lcm`, `euler`, `piflow`, `res_multistep`, `res_2s`, `er_sde`, `euler_ancestral`, `dpmpp_2m`, `dpmpp_2m_sde`, `dpmpp_3m_sde`). Connect `Tela Sampler Selector` or pick directly. |
-| `sigmas` | SIGMAS | — | Standard descending SIGMAS tensor from `Tela Basic Scheduler`, a ComfyUI scheduler, `SplitSigmas`/`SplitSigmasDenoise`, `ManualSigmas`, etc. Step count is `len(sigmas)-1`. A schedule ending above 0 gets ComfyUI's inverse noise scaling (`x / (1 - sigma_last)`) so high-sigmas output can be chained into a low-sigmas pass. An empty or single-sigma schedule (denoise=0, or `SplitSigmas` cutting past the last sigma) runs zero steps and returns the input latent unchanged, like stock ComfyUI. |
+| `sigmas` | SIGMAS | — | Standard descending SIGMAS tensor from `Tela Basic Scheduler`, a ComfyUI scheduler, `SplitSigmas`/`SplitSigmasDenoise`, `ManualSigmas`, etc. Step count is `len(sigmas)-1`. A schedule ending above 0 gets ComfyUI's inverse noise scaling (`x / (1 - sigma_last)`) so high-sigmas output can be chained into a low-sigmas pass; hard `continue_latent` anchor rows stay unscaled. An empty or single-sigma schedule (denoise=0, or `SplitSigmas` cutting past the last sigma) runs zero steps and returns the input latent unchanged, like stock ComfyUI. |
 | `video_shift` | float | 12.0 | Video-grid flow shift (`shift_video`); match the scheduler's `video_shift`. |
 | `audio_shift` | float | 3.0 | Audio-grid flow shift (`shift_audio`); `audio_scale = video_shift / audio_shift`. |
 | `preview` | TELA_PREVIEW (opt.) | — | TAE preview from `Tela H3 Preview`. Unconnected/bypassed = off. |
+| `continue_latent` | LATENT (opt.) | — | Previous AV latent to continue (tail) or prepend (head), like `tela --extend <latent>`. Settings come from `Tela H3 Continue` on the config (defaults without it: tail, 39 frames, at 0, audio on, hard lock). Unconnected = normal generation. |
 
 Output: `LATENT` — denoised AV latent (nested video+audio) for `VAEDecode`.
 
@@ -231,18 +258,26 @@ sampler.
 | Input | Type | Default | Purpose |
 |---|---|---|---|
 | `tela` | TELA_CONFIG | — | Config to attach window settings to. |
-| `type` | dynamic combo | `auto` | `off`: pass the config through untouched (bypassed, no extra settings shown; automation-friendly). `auto`: show both groups, use `obvpm` when the conditioning has a multi-clip joint table, else `comfy`. `comfy`: show the frame-window settings; Tela per-step engine windows. `obvpm`: show the seconds-window settings; outer per-clip anchored windows. |
+| `type` | dynamic combo | `auto` | `off`: pass the config through untouched (bypassed, no extra settings shown; automation-friendly). `auto`: show both groups, use `obvpm` when the conditioning has a multi-clip joint table, else `comfy`. `comfy`: show the frame-window settings; request-mode outer windows on Tela's H3 window plan. `obvpm`: show the seconds-window settings; outer per-clip anchored windows. |
 
 Settings shown for `comfy` (and `auto`):
 
 | Input | Type | Default | Purpose |
 |---|---|---|---|
-| `context_length` | int (frames) | 124 | `comfy`: window length in frames, 17n+5 grid (min 39; engine snaps to 17j+5). |
-| `context_overlap` | int (frames) | 39 | `comfy`: overlap in frames (17n+5, < length). |
-| `window_blend` | combo | `auto` | `comfy`: `auto`, `average` (joint MultiDiffusion), `pin` (sequential lock, all samplers), `warmup` (sequential warm-up then joint average; 0-history samplers only). |
-| `sequential_steps` | int | 0 | `comfy`/warmup: sequential warm-up steps; 0 = engine auto. |
-| `carry_frames` | int (frames) | 5 | `comfy`/pin+warmup: carried frames (5, 22, 39, …). |
-| `window_rope` | combo | `local` | `comfy`: window RoPE time clock — `local` resets positional time per window, `global` keeps one continuous timeline clock. |
+| `context_length` | int (frames) | 124 | `comfy`: window length in frames, 17n+5 grid (min 39; snapped like Tela's `window-frames` to `17j+5` latent steps). |
+| `context_overlap` | int (frames) | 39 | `comfy`: overlap in frames (17n+5, < length); mapped to Tela's window stride. |
+| `window_blend` | combo | `auto` | `comfy`: Tela native window blend (`auto` / `average` / `pin` / `warmup`). Parsed and traced, but **not applied** in the request-mode outer-window fallback (linear overlap blend is always used). |
+| `sequential_steps` | int | 0 | `comfy`/warmup: sequential warm-up steps (native engine windowed CLI only; not applied in request mode). |
+| `carry_frames` | int (frames) | 5 | `comfy`/pin+warmup: carried frames (5, 22, 39, …; native engine windowed CLI only; not applied in request mode). |
+| `window_rope` | combo | `local` | `comfy`: window RoPE time clock — `local` resets positional time per window, `global` keeps one continuous timeline clock (native engine windowed CLI only; not applied in request mode, each outer window keeps its local clock). |
+| `prefix_noise_aug` | float | 0.0 | `comfy`: asymmetric prefix noise augmentation (0..0.5, 0 = off). Pinned video rows (`noise_mask` 0 / hard continue anchor) use pin timestep `1 - min(aug, sigma)` instead of 0.999. Passed to Tela in the request (supported in request mode). |
+| `split_cond` | bool | false | `comfy`: split multiple CONDITIONING entries across context windows by window center (`(start + end - 1) / (2 * total_steps) * n_conds`). Needs at least 2 windows, otherwise the sampler raises. |
+| `split_mode` | combo | `blend` | `comfy` + `split_cond`: `blend` = whole grid blended with linear overlap ramps (regions cross-blend over their window overlap); `cut` = blend inside each region, hard cut at the next region's start, 4-tick audio crossfade. |
+
+**Request-mode limitation (comfy):** Tela request mode ignores engine
+`window-*` options and has no per-step MultiDiffusion; the pack renders comfy
+windows as separate outer requests fused afterwards (see *Windowing* above).
+`obvpm` windows are likewise outer requests by design.
 
 Settings shown for `obvpm` (and `auto`):
 
@@ -253,6 +288,64 @@ Settings shown for `obvpm` (and `auto`):
 
 Output: `TELA_CONFIG` (a copy with `context_windows` attached; `type=off`
 returns a copy of the input config without attaching anything).
+
+## Tela H3 Continue (`TelaH3Continue`)
+
+Continuation / extension settings for `Tela H3 Sampler`'s optional
+`continue_latent` input. Chain it on the config (before or after Context
+Windows; both preserve the other's key). Without this node the sampler uses
+the defaults below; without a connected `continue_latent` the config's
+`continue` section is ignored.
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
+| `tela` | TELA_CONFIG | — | Config from Load Diffusion / LoRA Stack / Context Windows. |
+| `side` | combo | `tail` | `tail`: take the tail of `continue_latent` and place it at the start of the new clip (new frames generated after it). `head`: take its head and place it at the end (frames generated before it). |
+| `frames` | int | 39 | Anchor length in pixel frames; `0` = whole source clip. Hard lock accepts video-only `5+17k` (5, 22, 39, …) or with audio `39+51k` (39, 90, 141, …). Soft mode accepts `1` or any `5+17k`. |
+| `at` | int | 0 | Anchor placement in target pixel frames (`0` = default: start for tail, end for head); negative counts from the target end. Hard lock also requires the resolved offset to be divisible by 17 (video) / 51 (with audio). |
+| `audio` | boolean | true | Include and lock the anchor's audio ticks (hard with audio needs the 39+51k grid and 51-aligned offset). Source without audio (video-only latent / silent file) falls back to a video-only hard anchor. |
+| `soft` | boolean | false | Soft keyframe conditioning instead of a hard clean/mask lock: anchor is sent as a `cond` video + audio keyframe; arbitrary anchor lengths/offsets are allowed, but anchors are guidance rather than exact preserved rows. |
+
+Hard anchors are stamped like Tela's `stamp_mask_bridges`: video anchor at
+latent step `(resolved // 17) * 5`, length `latent_frames(anchor_frames)`;
+audio at tick `(resolved // 51) * 85`, length `round(anchor_frames * 5 / 3)`
+(validated as `(anchor_frames // 3) * 5`). A hard anchor must leave at least
+one generated video frame (100% coverage raises). Conflicts with a different
+pre-existing `noise_mask` clean value raise; matching pins are kept.
+
+## Tela H3 Save AV Latent (`TelaH3SaveAVLatent`)
+
+Saves the sampler's AV latent as Tela's lossless safetensors container
+`tela_av_latent_v1` (FP32 `video` `[24,T,H,W]`, optional `audio`
+`[32,2,A]`, metadata `format=tela_av_latent_v1`, `family=h3`) for
+`tela decode`, `--extend <latent>` or `--canvas <latent>`.
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
+| `latent` | LATENT | — | AV latent (nested video+audio) from `Tela H3 Sampler`. |
+| `path` | string | `tela_latents/tela_av_latent.safetensors` | Absolute path, or path relative to ComfyUI's output directory; written atomically. |
+
+Output: `path` (string, full written path). A silent latent (loaded with the
+`tela_no_audio` marker from `TelaH3LoadAVLatent`) is saved video-only. Audio
+tick count is not forced to match the video grid (Tela checks it when
+slicing).
+
+## Tela H3 Load AV Latent (`TelaH3LoadAVLatent`)
+
+Loads a `tela_av_latent_v1` safetensors file (e.g. written by
+`Tela H3 Save AV Latent` or `tela render --decode=off`) into a ComfyUI AV
+nested latent (`[1,24,T,h,w]` + `[1,32,2,A]`). Validates shape, H3 grid,
+dtype and finiteness; accepts F32/F16/BF16 tensors.
+
+| Input | Type | Default | Purpose |
+|---|---|---|---|
+| `path` | string | `tela_latents/tela_av_latent.safetensors` | Absolute path, or path relative to ComfyUI's output directory. |
+
+Output: `LATENT`. Files without an audio tensor become a zero-filled audio
+stream with the expected tick count, plus a `tela_no_audio` marker on the
+latent dict: `Tela H3 Save AV Latent` keeps them silent, and
+`TelaH3Sampler`'s `continue_latent` treats them as silent anchors
+(video-only grid, no audio lock).
 
 ## Tela Sampler Selector (`TelaSamplerSelector`)
 

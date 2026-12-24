@@ -1,4 +1,4 @@
-"""ComfyUI-TelaEngine nodes — MiniMax H3 through the Tela C++/CUDA engine in-process.
+﻿"""ComfyUI-TelaEngine nodes — MiniMax H3 through the Tela C++/CUDA engine in-process.
 
 Nodes, mirroring the native workflow shape:
 
@@ -53,6 +53,7 @@ from comfy.nested_tensor import NestedTensor
 from comfy.utils import ProgressBar
 from PIL import Image
 
+from . import av_latent
 from . import tela_binding
 from .tela_binding import (
     STAGE_BLOCK,
@@ -1358,6 +1359,7 @@ def _synthesize_request(common, video_latent, audio_latent, noise_video=None, no
             shift_video=common["video_shift"], shift_audio=common["audio_shift"],
             mask_video=common.get("mask_video"), mask_audio=common.get("mask_audio"),
             noise_video=noise_video, noise_audio=noise_audio,
+            prefix_noise_aug=common.get("prefix_noise_aug", 0.0),
         )
     except RequestSynthError as exc:
         raise TelaError(f"cannot synthesize Tela request: {exc}") from exc
@@ -1611,13 +1613,19 @@ def _context_window_comfy_inputs() -> list:
         io.Int.Input("context_overlap", default=39, min=5, max=100000, step=17, optional=True,
                      tooltip="comfy: overlap in pixel frames (17n+5, smaller than context_length)."),
         io.Combo.Input("window_blend", options=["auto", "average", "pin", "warmup"], default="auto", optional=True,
-                       tooltip="comfy: per-step blend: auto, average (joint MultiDiffusion), pin (sequential lock, works with all samplers), warmup (sequential warm-up then joint average; 0-history samplers only)."),
+                       tooltip="comfy: Tela native window blend mode (engine --window-blend). Request mode has no per-step MultiDiffusion, so the outer-window fallback always blends with linear overlap ramps; pin/warmup are not applied and are traced as ignored."),
         io.Int.Input("sequential_steps", default=0, min=0, max=1000, optional=True,
-                     tooltip="comfy/warmup: number of sequential warm-up steps; 0 = engine auto."),
+                     tooltip="comfy/warmup (Tela native windowed CLI): sequential warm-up steps; 0 = engine auto. Not applied by the request-mode outer-window fallback."),
         io.Int.Input("carry_frames", default=5, min=5, max=100000, step=17, optional=True,
-                     tooltip="comfy/pin+warmup: frames carried from the previous window (5, 22, 39, ...)."),
+                     tooltip="comfy/pin+warmup (Tela native windowed CLI): frames carried from the previous window (5, 22, 39, ...). Not applied by the request-mode outer-window fallback."),
         io.Combo.Input("window_rope", options=["local", "global"], default="local", optional=True,
-                       tooltip="comfy: window RoPE time clock: local resets positional time per window, global keeps one continuous timeline clock."),
+                       tooltip="comfy (Tela native windowed CLI): window RoPE time clock (local resets per window, global one timeline). Not applied by the request-mode outer-window fallback (each outer window keeps its local clock)."),
+        io.Float.Input("prefix_noise_aug", default=0.0, min=0.0, max=0.5, step=0.01, optional=True,
+                       tooltip="comfy: asymmetric prefix noise augmentation (0..0.5, 0 = off). Pinned video rows (noise_mask 0 / hard continue anchor) use a pin timestep of 1 - min(aug, sigma) instead of 0.999; passed to Tela in the request (supported in request mode)."),
+        io.Boolean.Input("split_cond", default=False, optional=True,
+                         tooltip="comfy: split multiple CONDITIONING entries (Conditioning Combine) across context windows by window center. Each window renders as its own request with the conditioning of its region; regions meet with blend or cut. Usable only when the context plan has at least 2 windows."),
+        io.Combo.Input("split_mode", options=["blend", "cut"], default="blend", optional=True,
+                       tooltip="comfy + split_cond: how windows/regions meet: blend = the whole window grid is blended with linear overlap ramps (adjacent conditioning regions cross-blend over their window overlap); cut = hard cut at the next region's start (linear blend only inside a region, 4-tick audio crossfade)."),
     ]
 
 
@@ -1649,8 +1657,13 @@ class TelaH3ContextWindows(io.ComfyNode):
                 "Context-window settings for Tela H3 Sampler; place between Tela H3 Load LoRA Stack and "
                 "Tela H3 Sampler. The node only shows the settings of the selected type. type=off passes "
                 "the config through untouched (as if this node were bypassed) and shows no extra settings. "
-                "type=comfy uses Tela's per-step engine windowing on one request (window size/overlap in "
-                "frames, blend mode, rope); type=obvpm uses per-clip anchored outer windows on the OBVPM "
+                "type=comfy uses Tela's H3 window plan (context_length / context_overlap frames) but "
+                "renders it in request mode as outer windows: one request per window with shared noise, "
+                "fused with linear overlap ramps (video and audio). Tela's request mode does not run "
+                "per-step MultiDiffusion, so window_blend pin/warmup, sequential_steps, carry_frames and "
+                "window_rope are parsed but not applied; prefix_noise_aug is passed to the engine. "
+                "split_cond maps multiple conditioning entries across windows by center and joins "
+                "regions with blend or cut. type=obvpm uses per-clip anchored outer windows on the OBVPM "
                 "joint timeline (window length/overlap in seconds). type=auto (default) shows both groups "
                 "and picks obvpm when the conditioning carries a multi-clip joint table, comfy otherwise."
             ),
@@ -1661,7 +1674,7 @@ class TelaH3ContextWindows(io.ComfyNode):
                     io.DynamicCombo.Option("off", []),
                     io.DynamicCombo.Option("comfy", comfy),
                     io.DynamicCombo.Option("obvpm", obvpm),
-                ], tooltip="off: pass the config through untouched (bypass this node; automation-friendly). auto: obvpm when the conditioning has a multi-clip OBVPM joint table, else comfy. comfy: Tela engine per-step windows for standard conditioning. obvpm: outer per-clip anchored windows. The node only shows the settings of the selected type."),
+                ], tooltip="off: pass the config through untouched (bypass this node; automation-friendly). auto: obvpm when the conditioning has a multi-clip OBVPM joint table, else comfy. comfy: request-mode outer windows on Tela's H3 window plan (linear overlap blend; per-step MultiDiffusion and pin/warmup are not active in request mode). obvpm: outer per-clip anchored windows on the joint timeline. The node only shows the settings of the selected type."),
             ],
             outputs=[io.Custom(TELA_CONFIG_TYPE).Output(display_name="tela")],
         )
@@ -1693,6 +1706,13 @@ class TelaH3ContextWindows(io.ComfyNode):
             rope = str(_context_sel(sel, "window_rope", "local")).strip().lower()
             if rope not in ("local", "global"):
                 raise TelaError(f"Tela H3 Context Windows: unknown window_rope {rope!r}")
+            pna = float(_context_sel(sel, "prefix_noise_aug", 0.0))
+            if not (pna == pna and 0.0 <= pna <= 0.5):
+                raise TelaError("Tela H3 Context Windows: prefix_noise_aug must be in [0, 0.5].")
+            split_cond = bool(_context_sel(sel, "split_cond", False))
+            split_mode = str(_context_sel(sel, "split_mode", "blend")).strip().lower()
+            if split_mode not in ("blend", "cut"):
+                raise TelaError(f"Tela H3 Context Windows: unknown split_mode {split_mode!r}; choose blend or cut")
             cw.update({
                 "context_length": cl,
                 "context_overlap": co,
@@ -1700,6 +1720,9 @@ class TelaH3ContextWindows(io.ComfyNode):
                 "sequential_steps": max(0, int(_context_sel(sel, "sequential_steps", 0))),
                 "carry_frames": max(5, int(_context_sel(sel, "carry_frames", 5))),
                 "window_rope": rope,
+                "prefix_noise_aug": pna,
+                "split_cond": split_cond,
+                "split_mode": split_mode,
             })
         if mode in ("auto", "obvpm"):
             ws = float(_context_sel(sel, "window_seconds", 5.0))
@@ -1728,7 +1751,9 @@ class TelaH3Sampler(io.ComfyNode):
                 "Supports T2VA, Ref2VA and FL2VA guides. The sampler is chosen on tela_sampler "
                 "(Tela Sampler Selector) and the schedule comes in as a standard SIGMAS tensor "
                 "(Tela Basic Scheduler, ComfyUI schedulers, SplitSigmas, ...). Windowing is "
-                "configured by Tela H3 Context Windows on the tela config. MiniMax H3 has no CFG knob."
+                "configured by Tela H3 Context Windows on the tela config. An optional continue_latent "
+                "(with Tela H3 Continue settings) locks a previous latent as a tail/head hard mask "
+                "anchor or soft keyframe. MiniMax H3 has no CFG knob."
             ),
             inputs=[
                 io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack / Tela H3 Context Windows (checkpoint, optimisations, LoRAs, windows)."),
@@ -1741,6 +1766,8 @@ class TelaH3Sampler(io.ComfyNode):
                 io.Float.Input("audio_shift", default=3.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 audio grid (= shift_audio). audio_scale = video_shift / audio_shift (ComfyUI ModelSamplingAV)."),
                 io.Custom(TELA_PREVIEW_TYPE).Input("preview", optional=True,
                     tooltip="Optional TAE preview from the Tela H3 Preview node (unconnected/bypassed = off). Each step's frames play as a live 128px animation in the progress preview."),
+                io.Latent.Input("continue_latent", optional=True,
+                    tooltip="Optional previous AV latent to continue (tail) or prepend (head), like tela --extend <latent>. Configure side/frames/audio with Tela H3 Continue; without it: tail, 39 frames, audio on, hard lock. Unconnected = normal generation."),
             ],
             outputs=[io.Latent.Output()],
         )
@@ -1757,6 +1784,7 @@ class TelaH3Sampler(io.ComfyNode):
         video_shift: float = 12.0,
         audio_shift: float = 3.0,
         preview: str = None,
+        continue_latent=None,
     ) -> io.NodeOutput:
         if not isinstance(tela, dict) or "options" not in tela:
             raise TelaError("TelaH3Sampler expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
@@ -1772,35 +1800,13 @@ class TelaH3Sampler(io.ComfyNode):
             _say(f"sampler: sigmas has {sigma_tensor.numel()} value(s) -> no denoising steps; latent passed through unchanged")
             return io.NodeOutput(dict(latent_image) if isinstance(latent_image, dict) else latent_image)
 
-        cond_dict = positive[0][1] if len(positive[0]) > 1 else {}
-        text_states, tags = cls._extract_text(positive)
-        video_latent, audio_latent, video_t, video_h, video_w, mask_video, mask_audio = cls._extract_latent(latent_image)
-        refs = cond_dict.get("minimax_refs") or []
-        keyframes = cond_dict.get("minimax_keyframes") or []
-        # One-line trace of what actually reaches the DiT (prompt/ref-ignoring diagnosis).
-        try:
-            _say(
-                f"cond dict_keys={sorted(cond_dict.keys())} text={tuple(text_states.shape)} "
-                f"tags={'present' if cond_dict.get('minimax_token_tags') is not None else 'default'} "
-                f"refs={len(refs)} kinds={[r.get('kind') for r in refs]} keyframes={len(keyframes)} "
-                f"video_latent={tuple(video_latent.shape)} audio={None if audio_latent is None else tuple(audio_latent.shape)} "
-                f"mask={'video+audio' if mask_video is not None and mask_audio is not None else ('video' if mask_video is not None else ('audio' if mask_audio is not None else 'none'))}"
-            )
-        except Exception:
-            pass
-
-        steps_eff = int(sigma_tensor.shape[0]) - 1
-
-        joint_table = cond_dict.get("obvpm_h3_joint")
+        n_conds = len(positive)
+        if n_conds < 1:
+            raise TelaError("TelaH3Sampler: positive conditioning is empty.")
+        primary_info = positive[0][1] if len(positive[0]) > 1 and isinstance(positive[0][1], dict) else {}
+        joint_table = primary_info.get("obvpm_h3_joint")
         ctx = tela.get("context_windows")
         ctx = ctx if isinstance(ctx, dict) else None
-        options = _options_from_config(tela, steps_eff)
-
-        # Context windows: the separate Tela H3 Context Windows node stores its
-        # settings on the config. comfy -> engine per-step windows on one request;
-        # obvpm -> outer per-clip anchored windows (split conditioning).
-        outer_windows = outer_owners = None
-        window_t = overlap_steps = 0
         ctx_mode = None
         has_joint_conds = bool(joint_table and joint_table.get("conds"))
         has_multi_joint = bool(has_joint_conds and len(joint_table["conds"]) > 1)
@@ -1812,8 +1818,95 @@ class TelaH3Sampler(io.ComfyNode):
                 ctx_mode = None  # explicit off -> same as no Context Windows node
             elif ctx_mode == "auto":
                 ctx_mode = "obvpm" if has_multi_joint else "comfy"
+        split_cond = bool(ctx.get("split_cond")) if (ctx_mode == "comfy" and ctx is not None) else False
+        if n_conds > 1 and not split_cond:
+            raise TelaError(
+                f"TelaH3Sampler expects a single conditioning, got {n_conds} entries "
+                "(multi-entry conditioning needs Tela H3 Context Windows type=comfy/auto with split_cond "
+                "enabled; scheduled/multi-keyframe CLIP conditioning is not supported)."
+            )
+        if n_conds > 1 and ctx_mode != "comfy":
+            raise TelaError(
+                "TelaH3Sampler: multiple conditionings need Tela H3 Context Windows type=comfy "
+                "(or auto resolving to comfy) with split_cond enabled."
+            )
+        cond_parts_list = [cls._cond_parts(entry) for entry in positive]
+        base_cond = cond_parts_list[0]
+        cond_dict = base_cond["cond_dict"]
+        text_states, tags = base_cond["text_states"], base_cond["tags"]
+        refs, keyframes = base_cond["refs"], base_cond["keyframes"]
+
+        video_latent, audio_latent, video_t, video_h, video_w, mask_video, mask_audio = cls._extract_latent(latent_image)
+        extra_keyframes = []
+        hard_anchor = None
+        continue_note = ""
+        if continue_latent is not None:
+            (video_latent, audio_latent, mask_video, mask_audio,
+             extra_keyframes, hard_anchor) = cls._apply_continue_anchor(
+                video_latent, audio_latent, mask_video, mask_audio, continue_latent,
+                tela.get("continue"), video_t, video_h, video_w)
+            continue_note = f" continue={'soft' if extra_keyframes else 'hard'} keyframes={len(extra_keyframes)}"
+        keyframes = list(keyframes) + list(extra_keyframes)
+        # One-line trace of what actually reaches the DiT (prompt/ref-ignoring diagnosis).
+        try:
+            _say(
+                f"cond dict_keys={sorted(cond_dict.keys())} text={tuple(text_states.shape)} "
+                f"tags={'present' if cond_dict.get('minimax_token_tags') is not None else 'default'} "
+                f"refs={len(refs)} kinds={[r.get('kind') for r in refs]} keyframes={len(keyframes)} "
+                f"video_latent={tuple(video_latent.shape)} audio={None if audio_latent is None else tuple(audio_latent.shape)} "
+                f"mask={'video+audio' if mask_video is not None and mask_audio is not None else ('video' if mask_video is not None else ('audio' if mask_audio is not None else 'none'))}"
+                f"{continue_note}"
+            )
+        except Exception:
+            pass
+
+        steps_eff = int(sigma_tensor.shape[0]) - 1
+        options = _options_from_config(tela, steps_eff)
+
+        # Context windows.
+        outer_windows = outer_owners = None
+        window_t = overlap_steps = 0
+        outer_cond_parts = None
+        outer_assembly = "legacy"
+        split_mode = "blend"
         if ctx_mode == "comfy":
-            options.extend(_context_comfy_options(ctx))
+            from .windowing import engine_plan_windows, select_cond_for_window
+            cl = int(ctx.get("context_length", 124) or 124)
+            co = int(ctx.get("context_overlap", 39) or 0)
+            wins = engine_plan_windows(video_t, cl, co)
+            blend_setting = str(ctx.get("window_blend") or "auto").strip().lower()
+            rope_setting = str(ctx.get("window_rope") or "local").strip().lower()
+            if len(wins) > 1:
+                if n_conds > 1:
+                    owners = [select_cond_for_window(s, l, video_t, n_conds) for s, l in wins]
+                    used = sorted(set(owners))
+                    if len(used) != n_conds:
+                        _say(f"split_cond: only conditionings {used} of {n_conds} own windows of {len(wins)}")
+                    outer_cond_parts = cond_parts_list
+                    outer_owners = owners
+                    split_mode = str(ctx.get("split_mode") or "blend").strip().lower()
+                    outer_assembly = "cut" if split_mode == "cut" else "blend"
+                else:
+                    outer_cond_parts = [base_cond]
+                    outer_owners = [0] * len(wins)
+                    outer_assembly = "blend"
+                outer_windows = wins
+                window_t = int(wins[0][1])
+                overlap_steps = int(wins[0][0] + wins[0][1] - wins[1][0]) if len(wins) > 1 else int(co)
+                overlap_steps = max(0, overlap_steps)
+                _say(f"comfy windows: {len(wins)} outer window(s) {wins}"
+                     + (f", split_cond={len(cond_parts_list)} cond(s), mode={split_mode}" if n_conds > 1 else "")
+                     + f" (request-mode outer fallback: per-step MultiDiffusion unavailable; "
+                       f"window_blend={blend_setting}, window_rope={rope_setting}, "
+                       f"sequential_steps={int(ctx.get('sequential_steps', 0) or 0)}, "
+                       f"carry_frames={int(ctx.get('carry_frames', 5) or 5)} not applied; "
+                       f"linear overlap blend"
+                     + (", prefix_noise_aug passed to engine" if float(ctx.get('prefix_noise_aug', 0.0) or 0.0) > 0 else "")
+                     + ")")
+            elif n_conds > 1:
+                raise TelaError(
+                    "Tela H3 Context Windows: split_cond needs at least 2 context windows; "
+                    f"target video has {video_t} latent steps and context_length={cl} frames gives one window.")
         elif ctx_mode == "obvpm":
             from .windowing import anchored_windows, clip_shaped
             window_t = clip_shaped(_window_steps(float(ctx.get("window_seconds", 5.0))))
@@ -1827,7 +1920,12 @@ class TelaH3Sampler(io.ComfyNode):
             pairs = anchored_windows(video_t, window_t, overlap_steps, spans, owners)
             if pairs:
                 outer_windows = [(s, e - s) for s, e, _ in pairs]
-                outer_owners = [int(j) for _, _, j in pairs]
+                if has_joint_conds:
+                    outer_cond_parts = [cls._cond_parts_from_list(c) for c in joint_table["conds"]]
+                    outer_owners = [int(j) for _, _, j in pairs]
+                else:
+                    outer_cond_parts = [base_cond]
+                    outer_owners = [0] * len(pairs)
         elif ctx_mode is None:
             # No context node on the config: keep the previous default — a
             # multi-clip OBVPM joint timeline windows per clip (anchored at its
@@ -1837,6 +1935,7 @@ class TelaH3Sampler(io.ComfyNode):
             auto = _joint_anchored_windows(joint_table, video_t, legacy_ov)
             if auto:
                 outer_windows, outer_owners = auto
+                outer_cond_parts = [cls._cond_parts_from_list(c) for c in joint_table["conds"]]
                 overlap_steps = legacy_ov
                 ctx_mode = "obvpm-legacy"
 
@@ -1863,9 +1962,11 @@ class TelaH3Sampler(io.ComfyNode):
 
         common = {
             "text_states": text_states, "tags": tags, "refs": refs, "keyframes": keyframes,
+            "extra_keyframes": extra_keyframes,
             "sigma_tensor": sigma_tensor, "sampler_name": sampler_name, "seed": seed,
             "video_shift": float(video_shift), "audio_shift": float(audio_shift),
             "mask_video": mask_video, "mask_audio": mask_audio,
+            "prefix_noise_aug": float(ctx.get("prefix_noise_aug", 0.0) or 0.0) if (ctx_mode == "comfy" and ctx is not None) else 0.0,
         }
         width = video_w * SPATIAL_DOWNSCALE
         height = video_h * SPATIAL_DOWNSCALE
@@ -1890,10 +1991,11 @@ class TelaH3Sampler(io.ComfyNode):
                 _say(f"windowing ({ctx_mode}): {video_t} video steps -> {len(outer_windows)} window(s) "
                      f"{outer_windows} (overlap {overlap_steps})"
                      + (f", joint table {len(joint_table.get('conds', []))} clip(s)" if joint_table else ""))
-                video, audio = cls._run_windowed(
+                video, audio = cls._run_outer_windows(
                     engine, options, common, video_latent, audio_latent,
-                    video_t, video_h, video_w, total_a, window_t, overlap_steps, width, height,
-                    joint_table, windows=outer_windows, window_owners=outer_owners)
+                    video_t, video_h, video_w, total_a, width, height,
+                    outer_windows, outer_cond_parts, outer_owners, outer_assembly, split_mode,
+                    engine_audio=(ctx_mode == "comfy"))
             else:
                 video, audio = cls._render(engine, options, common, video_latent, audio_latent, width, height)
             # ComfyUI flow models undo noise scaling at the end of a partial schedule
@@ -1904,6 +2006,14 @@ class TelaH3Sampler(io.ComfyNode):
                 inv_scale = 1.0 / (1.0 - sigma_last)
                 video = video * inv_scale
                 audio = audio * inv_scale
+            # A hard continue anchor must stay bit-exact: restore its rows after any
+            # blend / inverse_noise_scaling (same idea as the engine's mask preserve).
+            if hard_anchor is not None:
+                t0, t1 = hard_anchor["t0"], hard_anchor["t1"]
+                video[0, :, t0:t1] = video_latent[:, t0:t1]
+                if hard_anchor.get("has_audio"):
+                    a0, a1 = hard_anchor["a0"], hard_anchor["a1"]
+                    audio[0, :, :, a0:a1] = audio_latent[:, :, a0:a1]
             latent = {"samples": NestedTensor((video, audio))}
         finally:
             if progress_handler is not None:
@@ -1921,6 +2031,278 @@ class TelaH3Sampler(io.ComfyNode):
         return io.NodeOutput(latent)
 
     # -- helpers ------------------------------------------------------------ #
+    @classmethod
+    def _render_outer_list(cls, engine, options, common, video_latent, audio_latent,
+                           video_t, video_h, video_w, total_a, width, height,
+                           wins, win_cond_parts, owners, engine_audio=False):
+        """Render each outer window as its own request (shared full-video noise draw)."""
+        from .windowing import audio_slice_bounds, engine_window_audio_bounds
+        gen = torch.Generator().manual_seed(int(common["seed"]) & 0xFFFFFFFFFFFFFFFF)
+        full_nv = torch.randn((LATENT_CH, video_t, video_h, video_w), generator=gen, dtype=torch.float32)
+        full_na = (torch.randn((AUDIO_CH, AUDIO_STREAMS, total_a), generator=gen, dtype=torch.float32)
+                   if total_a > 0 else None)
+        mv_full = common.get("mask_video")
+        ma_full = common.get("mask_audio")
+        results = []
+        for idx, (s, l) in enumerate(wins):
+            owner = int(owners[idx]) if owners is not None and idx < len(owners) else 0
+            owner = max(0, min(owner, len(win_cond_parts) - 1))
+            cp = win_cond_parts[owner]
+            cw = cls._window_common(common, cp) if cp is not None else common
+            if engine_audio:
+                a0, a1 = engine_window_audio_bounds(s, l, video_t, total_a, idx, len(wins))
+            else:
+                a0, a1 = audio_slice_bounds(s, l, video_t, total_a)
+            cw["keyframes"] = cls._window_keyframes(
+                cw.get("keyframes") or [], s, l, video_t, a0, a1, total_a)
+            v_slice = video_latent[:, s:s + l]
+            a_slice = audio_latent[:, :, a0:a1] if (audio_latent is not None and a1 > a0) else None
+            mv = mv_full[:, s:s + l] if mv_full is not None else None
+            ma = ma_full[:, :, a0:a1] if (ma_full is not None and a1 > a0) else None
+            nv = full_nv[:, s:s + l]
+            na = full_na[:, :, a0:a1] if (full_na is not None and a1 > a0) else None
+            skip_v = mv is not None and not bool((mv > 0.5).any())
+            skip_a = (a_slice is None) or (ma is not None and not bool((ma > 0.5).any()))
+            if skip_v and skip_a:
+                v_out = v_slice.clone()
+                a_out = a_slice.clone() if a_slice is not None else None
+                skipped = True
+            else:
+                v_out, a_out = cls._render(engine, options, cw, v_slice, a_slice, width, height, mv, ma, nv, na)
+                v_out = v_out[0]
+                a_out = a_out[0] if a_out is not None else None
+                skipped = False
+            results.append({"s": s, "l": l, "a0": a0, "a1": a1, "v": v_out, "a": a_out,
+                            "skipped": skipped, "owner": owner})
+        return results
+
+    @classmethod
+    def _window_keyframes(cls, blocks, win_start, win_len, total_t, win_a0, win_a1, total_a):
+        """Crop full-timeline keyframes to an outer window (engine pack_single_window rules)."""
+        from .windowing import frame_at_latent
+        if not blocks:
+            return []
+        total_frames = frame_at_latent(total_t)
+        win_px_begin = frame_at_latent(win_start)
+        win_px_end = frame_at_latent(win_start + win_len)
+        out = []
+        for blk in blocks:
+            idx = int(blk.get("resolved_frame_index", blk.get("frame_index", 0)))
+            z = blk.get("latent")
+            zt = None
+            kf_frames = None
+            if z is not None:
+                zt = z
+                if zt.ndim == 5 and int(zt.shape[0]) == 1:
+                    zt = zt[0]
+                if zt.ndim != 4 or int(zt.shape[0]) != LATENT_CH:
+                    raise TelaError(f"keyframe latent must be [24,t,h,w], got {tuple(zt.shape)}")
+                t = int(zt.shape[1])
+                if t == 1:
+                    kf_frames = 1
+                elif av_latent.valid_latent_t(t):
+                    kf_frames = av_latent.output_frames(t)
+                else:
+                    raise TelaError(f"keyframe latent has invalid H3 time dimension {t}")
+            za = blk.get("audio_latent")
+            zat = None
+            if za is not None:
+                zat = za
+                if zat.ndim == 4 and int(zat.shape[0]) == 1:
+                    zat = zat[0]
+                if zat.ndim != 3:
+                    zat = None
+            if kf_frames is None:
+                if zat is None:
+                    continue
+                raise TelaError("windowed keyframe with audio only needs a video latent to resolve its span")
+            resolved = av_latent.resolve_guide_frame_index(idx, total_frames, kf_frames)
+            if resolved >= win_px_end or resolved + kf_frames <= win_px_begin:
+                continue
+            use_t = 0
+            rel_px = 0
+            v_crop = None
+            if zt is not None:
+                tok_begin = 0
+                while (tok_begin < int(zt.shape[1])
+                       and resolved + frame_at_latent(tok_begin) < win_px_begin):
+                    tok_begin += 5
+                if tok_begin < int(zt.shape[1]):
+                    start_px = resolved + frame_at_latent(tok_begin)
+                    if start_px < win_px_end:
+                        avail = win_px_end - start_px
+                        for k in range(int(zt.shape[1]) - tok_begin, 0, -1):
+                            if frame_at_latent(k) <= avail:
+                                use_t = k
+                                break
+                        if use_t > 0:
+                            rel_px = start_px - win_px_begin
+                            v_crop = zt[:, tok_begin:tok_begin + use_t].unsqueeze(0).contiguous()
+            a_crop = None
+            a_rel_frame = None
+            if zat is not None and win_a1 > win_a0:
+                cond_a0 = AUDIO_FRAME_RESCALE * float(resolved)
+                j0 = max(0, int(math.ceil(float(win_a0) - cond_a0)))
+                j1 = min(int(zat.shape[2]), int(math.ceil(float(win_a1) - cond_a0)))
+                if j1 > j0:
+                    a_crop = zat[:, :, j0:j1].unsqueeze(0).contiguous()
+                    a_rel_frame = (cond_a0 + float(j0) - float(win_a0)) / AUDIO_FRAME_RESCALE
+            if v_crop is None and a_crop is None:
+                continue
+            item = {"resolved_frame_index": int(rel_px), "latent": v_crop, "audio_latent": a_crop}
+            if a_rel_frame is not None:
+                item["audio_frame_index"] = float(a_rel_frame)
+            out.append(item)
+        return out
+
+    @classmethod
+    def _assemble_blended(cls, results, video_t, video_h, video_w, total_a, weighted_audio=True):
+        """Blend outer-window results (video: pyramid ramps over actual overlaps)."""
+        n = len(results)
+        acc_v = torch.zeros(LATENT_CH, video_t, video_h, video_w, dtype=torch.float32)
+        wsum_v = torch.zeros(1, video_t, 1, 1, dtype=torch.float32)
+        acc_a = torch.zeros(AUDIO_CH, AUDIO_STREAMS, total_a, dtype=torch.float32)
+        wsum_a = torch.zeros(1, 1, total_a, dtype=torch.float32)
+        covered_a = torch.zeros(total_a, dtype=torch.uint8)
+        for idx, r in enumerate(results):
+            s, l = r["s"], r["l"]
+            v = r["v"]
+            left_ov = (results[idx - 1]["s"] + results[idx - 1]["l"] - s) if idx > 0 else 0
+            right_ov = ((s + l) - results[idx + 1]["s"]) if idx + 1 < n else 0
+            wts = [1.0] * l
+            lo = min(max(int(left_ov), 0), l)
+            for i_ in range(lo):
+                wts[i_] = min(wts[i_], (i_ + 1) / (lo + 1))
+            ro = min(max(int(right_ov), 0), l)
+            for i_ in range(ro):
+                wts[l - 1 - i_] = min(wts[l - 1 - i_], (i_ + 1) / (ro + 1))
+            wv = torch.tensor(wts, dtype=torch.float32).view(1, l, 1, 1)
+            acc_v[:, s:s + l] += v * wv
+            wsum_v[:, s:s + l] += wv
+            a = r["a"]
+            a0, a1 = r["a0"], r["a1"]
+            if a is not None and int(a.shape[2]) > 0 and a1 > a0:
+                k = min(int(a.shape[2]), a1 - a0)
+                if weighted_audio:
+                    prev_a1 = results[idx - 1]["a1"] if idx > 0 else 0
+                    next_a0 = results[idx + 1]["a0"] if idx + 1 < n else total_a
+                    left_a = max(0, min(prev_a1, a0 + k) - a0) if idx > 0 else 0
+                    right_a = max(0, (a0 + k) - max(next_a0, a0)) if idx + 1 < n else 0
+                    awts = [1.0] * k
+                    lo = min(left_a, k)
+                    for i_ in range(lo):
+                        awts[i_] = min(awts[i_], (i_ + 1) / (lo + 1))
+                    ro = min(right_a, k)
+                    for i_ in range(ro):
+                        awts[k - 1 - i_] = min(awts[k - 1 - i_], (i_ + 1) / (ro + 1))
+                    wa = torch.tensor(awts, dtype=torch.float32).view(1, 1, k)
+                    acc_a[:, :, a0:a0 + k] += a[:, :, :k] * wa
+                    wsum_a[:, :, a0:a0 + k] += wa
+                else:
+                    acc_a[:, :, a0:a0 + k] = a[:, :, :k]
+                    covered_a[a0:a0 + k] = 1
+        video = acc_v / wsum_v.clamp(min=1e-6)
+        if weighted_audio:
+            audio = acc_a / wsum_a.clamp(min=1e-6)
+            covered_a = (wsum_a[0, 0] > 0).to(torch.uint8)
+        else:
+            audio = acc_a
+        last = torch.zeros(AUDIO_CH, AUDIO_STREAMS, dtype=torch.float32)
+        for t in range(total_a):
+            if covered_a[t]:
+                last = audio[:, :, t]
+            else:
+                audio[:, :, t] = last
+        return video.unsqueeze(0), audio.unsqueeze(0)
+
+    @classmethod
+    def _assemble_cut(cls, results, video_t, video_h, video_w, total_a):
+        """Blend windows inside each split-cond region, hard-cut between regions."""
+        if not results:
+            raise TelaError("TelaH3Sampler: no window results to assemble")
+        regions = []
+        for idx, r in enumerate(results):
+            if regions and regions[-1]["owner"] == r["owner"]:
+                regions[-1]["end"] = r["s"] + r["l"]
+                regions[-1]["indices"].append(idx)
+            else:
+                regions.append({"start": r["s"], "end": r["s"] + r["l"],
+                                "owner": r["owner"], "indices": [idx]})
+        out_v = torch.zeros(LATENT_CH, video_t, video_h, video_w, dtype=torch.float32)
+        out_a = torch.zeros(AUDIO_CH, AUDIO_STREAMS, total_a, dtype=torch.float32)
+        from .windowing import frame_at_latent
+        def tick_at(k):
+            return max(0, min(total_a, int(round(frame_at_latent(k) * AUDIO_FRAME_RESCALE))))
+        reg_audio = []
+        reg_video = []
+        reg_a_bounds = []
+        for reg in regions:
+            sub = [results[i] for i in reg["indices"]]
+            rv, ra = cls._assemble_blended(sub, video_t, video_h, video_w, total_a, weighted_audio=True)
+            rv = rv[0]
+            ra = ra[0]
+            start, end = reg["start"], reg["end"]
+            a_start, a_end = tick_at(start), tick_at(end)
+            reg_audio.append(ra)
+            reg_video.append(rv)
+            reg_a_bounds.append((a_start, a_end))
+            reg["a_start"], reg["a_end"] = a_start, a_end
+        for ri, reg in enumerate(regions):
+            start = reg["start"]
+            cut_start = start if ri > 0 else 0
+            cut_end = regions[ri + 1]["start"] if ri + 1 < len(regions) else video_t
+            if cut_end > reg["end"]:
+                cut_end = reg["end"]
+            if cut_end <= cut_start:
+                continue
+            out_v[:, cut_start:cut_end] = reg_video[ri][:, cut_start:cut_end]
+            cut_a0 = reg["a_start"] if ri > 0 else 0
+            cut_a1 = tick_at(regions[ri + 1]["start"]) if ri + 1 < len(regions) else total_a
+            cut_a1 = min(cut_a1, reg["a_end"])
+            if cut_a1 > cut_a0:
+                ra = reg_audio[ri]
+                seg = ra[:, :, cut_a0:cut_a1]
+                if seg.shape[2] < cut_a1 - cut_a0:
+                    pad = torch.zeros(AUDIO_CH, AUDIO_STREAMS, cut_a1 - cut_a0, dtype=torch.float32)
+                    pad[:, :, :seg.shape[2]] = seg
+                    seg = pad
+                out_a[:, :, cut_a0:cut_a1] = seg
+        # short audio crossfade at region cuts using the previous region's overlap tail
+        for ri in range(1, len(regions)):
+            cut_a = tick_at(regions[ri]["start"])
+            prev_a0, prev_a1 = reg_a_bounds[ri - 1]
+            curr_a0, curr_a1 = reg_a_bounds[ri]
+            avail_prev = max(0, prev_a1 - cut_a)
+            avail_curr = max(0, curr_a1 - cut_a)
+            if avail_prev <= 0 or avail_curr <= 0:
+                continue
+            fade = min(4, avail_prev, avail_curr)
+            if fade <= 0:
+                continue
+            prev_seg = reg_audio[ri - 1][:, :, cut_a:cut_a + fade]
+            curr_seg = out_a[:, :, cut_a:cut_a + fade].clone()
+            if prev_seg.shape[2] < fade:
+                continue
+            for k in range(fade):
+                w_prev = 0.5 * (1.0 + math.cos(math.pi * (k + 0.5) / fade))
+                out_a[:, :, cut_a + k] = w_prev * prev_seg[:, :, k] + (1.0 - w_prev) * curr_seg[:, :, k]
+        return out_v.unsqueeze(0), out_a.unsqueeze(0)
+
+    @classmethod
+    def _run_outer_windows(cls, engine, options, common, video_latent, audio_latent,
+                           video_t, video_h, video_w, total_a, width, height,
+                           wins, win_cond_parts, owners, assembly="legacy", split_mode="blend",
+                           engine_audio=False):
+        results = cls._render_outer_list(
+            engine, options, common, video_latent, audio_latent,
+            video_t, video_h, video_w, total_a, width, height,
+            wins, win_cond_parts or [None], owners, engine_audio=engine_audio)
+        if assembly == "cut":
+            return cls._assemble_cut(results, video_t, video_h, video_w, total_a)
+        if assembly == "blend":
+            return cls._assemble_blended(results, video_t, video_h, video_w, total_a, weighted_audio=True)
+        return cls._assemble_blended(results, video_t, video_h, video_w, total_a, weighted_audio=False)
+
     @classmethod
     def _render(cls, engine, options, common, video_latent, audio_latent, width, height,
                 mask_video=None, mask_audio=None, noise_video=None, noise_audio=None):
@@ -2028,32 +2410,31 @@ class TelaH3Sampler(io.ComfyNode):
         return video.unsqueeze(0), audio.unsqueeze(0)
 
     @classmethod
-    def _window_common(cls, common, cond_list):
-        """Per-window conditioning overrides from a joint-table clip's cond list."""
+    def _window_common(cls, common, cond):
+        """Per-window conditioning overrides from a cond-parts dict (or legacy cond list)."""
+        if isinstance(cond, dict) and "text_states" in cond:
+            cp = cond
+        else:
+            cp = cls._cond_parts_from_list(cond)
         cw = dict(common)
-        try:
-            text_states, tags = cls._extract_text(cond_list)
-            cw["text_states"] = text_states
-            cw["tags"] = tags
-            d = cond_list[0][1] if len(cond_list[0]) > 1 else {}
-            cw["refs"] = d.get("minimax_refs") or []
-            cw["keyframes"] = d.get("minimax_keyframes") or []
-        except Exception:
-            pass
+        cw["text_states"] = cp["text_states"]
+        cw["tags"] = cp["tags"]
+        cw["refs"] = cp["refs"]
+        cw["keyframes"] = list(cp["keyframes"]) + list(common.get("extra_keyframes") or [])
+        cw["cond_dict"] = cp["cond_dict"]
         return cw
 
     @staticmethod
-    def _extract_text(positive):
-        if len(positive) != 1:
-            raise TelaError(
-                f"TelaH3Sampler expects a single conditioning, got {len(positive)} entries "
-                "(scheduled/multi-keyframe CLIP conditioning is not supported)."
-            )
-        cond = positive[0]
-        tensor = cond[0]                                   # [1, L, 5120] fp32 raw Qwen3-VL hidden states
-        info = cond[1] if len(cond) > 1 else {}
+    def _extract_entry(entry):
+        """Extract (text_states, tags, info) from one ComfyUI conditioning entry [tensor, info]."""
+        if not isinstance(entry, (list, tuple)) or len(entry) < 1:
+            raise TelaError("TelaH3Sampler expects conditioning entries [text_states, info].")
+        tensor = entry[0]
+        info = entry[1] if len(entry) > 1 and isinstance(entry[1], dict) else {}
+        if not torch.is_tensor(tensor):
+            raise TelaError("TelaH3Sampler expects conditioning entries [text_states, info].")
         if tensor.ndim == 3 and tensor.shape[0] == 1:
-            text_states = tensor.squeeze(0)                # [L, 5120]
+            text_states = tensor.squeeze(0)
         elif tensor.ndim == 2:
             text_states = tensor
         else:
@@ -2063,7 +2444,143 @@ class TelaH3Sampler(io.ComfyNode):
             tags = torch.ones(text_states.shape[0], dtype=torch.long)
         else:
             tags = tags.reshape(-1)
+        return text_states, tags, info
+
+    @classmethod
+    def _cond_parts(cls, entry):
+        text_states, tags, info = cls._extract_entry(entry)
+        return {
+            "text_states": text_states,
+            "tags": tags,
+            "refs": info.get("minimax_refs") or [],
+            "keyframes": info.get("minimax_keyframes") or [],
+            "cond_dict": info,
+        }
+
+    @classmethod
+    def _cond_parts_from_list(cls, cond_list):
+        if not isinstance(cond_list, (list, tuple)) or len(cond_list) != 1:
+            raise TelaError(
+                f"TelaH3Sampler expects a single conditioning entry, got {0 if not cond_list else len(cond_list)}.")
+        return cls._cond_parts(cond_list[0])
+
+    @staticmethod
+    def _extract_text(positive):
+        if len(positive) != 1:
+            raise TelaError(
+                f"TelaH3Sampler expects a single conditioning, got {len(positive)} entries "
+                "(multi-entry conditioning needs Tela H3 Context Windows split_cond; "
+                "scheduled/multi-keyframe CLIP conditioning is not supported)."
+            )
+        text_states, tags, _ = TelaH3Sampler._extract_entry(positive[0])
         return text_states, tags
+
+    @classmethod
+    def _apply_continue_anchor(cls, video_latent, audio_latent, mask_video, mask_audio,
+                               continue_latent, cont_cfg, video_t, video_h, video_w):
+        """Apply a tela --extend anchor (tail/head) to the target latent clean/mask or keyframes."""
+        try:
+            src_video, src_audio, _, src_vh, src_vw, _, _ = cls._extract_latent(continue_latent)
+        except Exception as exc:
+            raise TelaError(f"TelaH3Sampler: continue_latent is not a valid AV latent: {exc}") from exc
+        if src_vh != video_h or src_vw != video_w:
+            raise TelaError(
+                f"continue_latent geometry {src_vw}x{src_vh} does not match target {video_w}x{video_h} latent")
+        cfg = cont_cfg if isinstance(cont_cfg, dict) else {}
+        side = str(cfg.get("side") or "tail").strip().lower()
+        if side not in ("tail", "head"):
+            raise TelaError(f"TelaH3Continue: unknown side {side!r}; choose tail or head")
+        frames_req = int(cfg.get("frames", 39) or 0)
+        at = int(cfg.get("at", 0) or 0)
+        audio_on = bool(cfg.get("audio", True))
+        soft = bool(cfg.get("soft", False))
+        from_tail = side == "tail"
+        silent_src = bool(isinstance(continue_latent, dict) and continue_latent.get("tela_no_audio"))
+        use_audio = bool(audio_on and not silent_src and src_audio is not None and int(src_audio.shape[2]) > 0)
+        try:
+            sl = av_latent.slice_av_latent(src_video, src_audio if use_audio else None,
+                                           frames_req, from_tail, audio_on)
+        except av_latent.AVLatentError as exc:
+            raise TelaError(f"continue_latent: {exc}") from exc
+        anchor_video = sl["video"]
+        anchor_audio = sl["audio"] if audio_on else None
+        anchor_frames = int(sl["frames"])
+        anchor_t = int(sl["t"])
+        try:
+            target_frames = av_latent.output_frames(int(video_t))
+        except av_latent.AVLatentError as exc:
+            raise TelaError(f"continue_latent: target latent length is not a valid H3 grid: {exc}") from exc
+        if at == 0:
+            resolved = 0 if side == "tail" else (target_frames - anchor_frames)
+        else:
+            resolved = at if at >= 0 else target_frames + at
+        try:
+            resolved = av_latent.resolve_guide_frame_index(resolved, target_frames, anchor_frames)
+        except av_latent.AVLatentError as exc:
+            raise TelaError(f"continue_latent: {exc}") from exc
+        has_audio = (anchor_audio is not None and int(anchor_audio.shape[2]) > 0 and audio_on)
+        hard_anchor = None
+        extra_keyframes = []
+        if soft:
+            kf = {"resolved_frame_index": int(resolved), "latent": anchor_video.unsqueeze(0)}
+            if has_audio:
+                kf["audio_latent"] = anchor_audio.unsqueeze(0)
+            extra_keyframes.append(kf)
+        else:
+            try:
+                av_latent.validate_mask_bridge_span(resolved, anchor_frames, target_frames, has_audio)
+            except av_latent.AVLatentError as exc:
+                raise TelaError(f"continue_latent: {exc}") from exc
+            if has_audio:
+                want_audio = (anchor_frames // 3) * 5
+                if int(anchor_audio.shape[2]) != want_audio:
+                    raise TelaError(
+                        f"continue_latent: audio anchor has {int(anchor_audio.shape[2])} ticks, "
+                        f"expected {want_audio} for {anchor_frames} frames")
+                if audio_latent is None:
+                    raise TelaError("continue_latent with audio requires a target AV latent with audio")
+            t0 = (resolved // 17) * 5
+            if t0 < 0 or t0 + anchor_t > video_t:
+                raise TelaError("continue_latent: video anchor exceeds target latent length")
+            if anchor_t != int(anchor_video.shape[1]):
+                raise TelaError("continue_latent: anchor video latent length mismatch")
+            clean_video = video_latent.clone()
+            eff_mask_video = mask_video.clone() if mask_video is not None else torch.ones_like(video_latent)
+            seg_mask = eff_mask_video[:, t0:t0 + anchor_t]
+            if bool((seg_mask < 0.5).any()):
+                old = video_latent[:, t0:t0 + anchor_t]
+                pinned = (seg_mask < 0.5).expand_as(old)
+                if not torch.allclose(old[pinned], anchor_video.expand_as(old)[pinned], atol=1e-5, rtol=1e-4):
+                    raise TelaError("continue_latent conflicts with existing pinned video frames (noise_mask)")
+            clean_video[:, t0:t0 + anchor_t] = anchor_video
+            eff_mask_video[:, t0:t0 + anchor_t] = 0.0
+            clean_audio = audio_latent.clone() if audio_latent is not None else None
+            eff_mask_audio = mask_audio.clone() if mask_audio is not None else None
+            a0 = a1 = 0
+            if has_audio:
+                if eff_mask_audio is None:
+                    eff_mask_audio = torch.ones_like(audio_latent)
+                a0 = (resolved // 51) * 85
+                atk = int(anchor_audio.shape[2])
+                if clean_audio is None or a0 < 0 or a0 + atk > int(clean_audio.shape[2]):
+                    raise TelaError("continue_latent: audio anchor exceeds target audio latent")
+                if eff_mask_audio is not None:
+                    aseg = eff_mask_audio[:, :, a0:a0 + atk]
+                    if bool((aseg < 0.5).any()):
+                        old = clean_audio[:, :, a0:a0 + atk]
+                        pinned = (aseg < 0.5).expand_as(old)
+                        if not torch.allclose(old[pinned], anchor_audio.expand_as(old)[pinned], atol=1e-5, rtol=1e-4):
+                            raise TelaError("continue_latent conflicts with existing pinned audio frames")
+                clean_audio[:, :, a0:a0 + atk] = anchor_audio
+                eff_mask_audio[:, :, a0:a0 + atk] = 0.0
+                a1 = a0 + atk
+            if not bool((eff_mask_video > 0.5).any()):
+                raise TelaError("continue_latent anchor covers 100% of target video; no frames left to generate")
+            video_latent, audio_latent = clean_video, clean_audio
+            mask_video, mask_audio = eff_mask_video, eff_mask_audio
+            hard_anchor = {"t0": int(t0), "t1": int(t0 + anchor_t),
+                           "a0": int(a0), "a1": int(a1), "has_audio": bool(has_audio)}
+        return video_latent, audio_latent, mask_video, mask_audio, extra_keyframes, hard_anchor
 
     @staticmethod
     def _extract_latent(latent_image):
@@ -2195,3 +2712,159 @@ class TelaH3LatentInfo(io.ComfyNode):
         logger.info("[TelaEngine] latent info: T=%d -> %dx%d · %d frames · %.2f MP -> %dx%d",
                     t, width, height, frames, mp, width_mp, height_mp)
         return io.NodeOutput(frames, width, height, width_mp, height_mp)
+
+
+# --------------------------------------------------------------------------- #
+# Tela AV latent handoff: tela_av_latent_v1 save/load + continue settings
+# --------------------------------------------------------------------------- #
+def _resolve_output_path(path: str) -> str:
+    p = os.path.expanduser(str(path or "").strip())
+    if not p:
+        raise TelaError("empty output path")
+    if not os.path.isabs(p):
+        base = None
+        try:
+            base = folder_paths.get_output_directory()
+        except Exception:
+            base = getattr(folder_paths, "output_directory", None)
+        if not base:
+            base = os.getcwd()
+        p = os.path.join(base, p)
+    return os.path.abspath(p)
+
+
+class TelaH3SaveAVLatent(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3SaveAVLatent",
+            display_name="Tela H3 Save AV Latent",
+            category=CATEGORY,
+            description="Save the sampler's AV latent as Tela's lossless tela_av_latent_v1 .safetensors "
+                        "(video + audio) for `tela decode`, `--extend <latent>` or `--canvas <latent>`.",
+            inputs=[
+                io.Latent.Input("latent", tooltip="AV latent (nested video+audio) from Tela H3 Sampler."),
+                io.String.Input("path", default="tela_latents/tela_av_latent.safetensors",
+                                tooltip="Absolute path, or path relative to ComfyUI's output directory. Overwritten atomically."),
+            ],
+            outputs=[io.String.Output("path", tooltip="Full path of the written tela_av_latent_v1 file.")],
+        )
+
+    @classmethod
+    def execute(cls, latent, path):
+        if latent is None:
+            raise TelaError("Tela H3 Save AV Latent: latent input is disconnected.")
+        samples = latent.get("samples") if isinstance(latent, dict) else latent
+        audio = None
+        if getattr(samples, "is_nested", False):
+            tensors = samples.tensors
+            if len(tensors) != 2:
+                raise TelaError("Tela H3 Save AV Latent expects a nested AV latent (video + audio).")
+            video = tensors[0]
+            audio = tensors[1]
+        else:
+            video = samples
+        if video.ndim == 5 and int(video.shape[0]) == 1:
+            video = video[0]
+        if audio is not None:
+            if audio.ndim == 4 and int(audio.shape[0]) == 1:
+                audio = audio[0]
+            elif audio.ndim != 3:
+                raise TelaError(f"Tela H3 Save AV Latent: unexpected audio latent shape {tuple(audio.shape)}")
+        if audio is not None and isinstance(latent, dict) and latent.get("tela_no_audio"):
+            audio = None
+        out_path = _resolve_output_path(path)
+        try:
+            written = av_latent.save_av_latent(out_path, video, audio)
+        except av_latent.AVLatentError as exc:
+            raise TelaError(f"Tela H3 Save AV Latent: {exc}") from exc
+        _say(f"saved AV latent: {written}")
+        return io.NodeOutput(written)
+
+
+class TelaH3LoadAVLatent(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3LoadAVLatent",
+            display_name="Tela H3 Load AV Latent",
+            category=CATEGORY,
+            description="Load a Tela tela_av_latent_v1 .safetensors (e.g. written by `tela render --decode=off` "
+                        "or Tela H3 Save AV Latent) into a ComfyUI AV latent.",
+            inputs=[
+                io.String.Input("path", default="tela_latents/tela_av_latent.safetensors",
+                                tooltip="Absolute path, or path relative to ComfyUI's output directory."),
+            ],
+            outputs=[io.Latent.Output(tooltip="AV latent (nested video+audio) ready for Tela H3 Sampler / VAEDecode.")],
+        )
+
+    @classmethod
+    def execute(cls, path):
+        in_path = _resolve_output_path(path)
+        try:
+            d = av_latent.load_av_latent(in_path)
+        except av_latent.AVLatentError as exc:
+            raise TelaError(f"Tela H3 Load AV Latent: {exc}") from exc
+        video = d["video"].unsqueeze(0)   # [1,24,T,h,w]
+        audio = d["audio"]
+        silent = audio is None
+        if silent:
+            ticks = int(av_latent.expected_audio_t(int(video.shape[2])))
+            if ticks <= 0:
+                ticks = 1
+            audio = torch.zeros(AUDIO_CH, AUDIO_STREAMS, ticks, dtype=torch.float32)
+        audio = audio.unsqueeze(0)        # [1,32,2,A]
+        _say(f"loaded AV latent: {in_path} (T={int(video.shape[2])}, frames={d['info']['frames']}, "
+             f"audio_t={'silent' if silent else int(audio.shape[3])})")
+        out = {"samples": NestedTensor((video.contiguous(), audio.contiguous()))}
+        if silent:
+            out["tela_no_audio"] = True
+        return io.NodeOutput(out)
+
+
+class TelaH3Continue(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TelaH3Continue",
+            display_name="Tela H3 Continue",
+            category=CATEGORY,
+            description="Continuation settings for Tela H3 Sampler's optional continue_latent input "
+                        "(tail = new clip continues after the previous clip, head = new clip precedes it). "
+                        "Place after Tela H3 Context Windows; optional: without this node the sampler uses "
+                        "tail / 39 frames / audio on / hard lock.",
+            inputs=[
+                io.Custom(TELA_CONFIG_TYPE).Input("tela", tooltip="Tela config from Load Diffusion / LoRA Stack / Context Windows."),
+                io.Combo.Input("side", options=["tail", "head"], default="tail",
+                               tooltip="tail: put the tail of continue_latent at the start of the new clip and generate after it. head: put its head at the end of the new clip and generate before it."),
+                io.Int.Input("frames", default=39, min=0, max=100000,
+                             tooltip="Anchor length in pixel frames (0 = whole source clip). Hard lock: 5+17k frames video-only, 39+51k with audio."),
+                io.Int.Input("at", default=0, min=-100000, max=100000,
+                             tooltip="Anchor placement in target pixel frames; 0 = default (tail: start, head: end), negative counts from the end."),
+                io.Boolean.Input("audio", default=True,
+                                 tooltip="Include the anchor's audio (locks audio ticks too; hard lock needs 39+51k length and 51-aligned start)."),
+                io.Boolean.Input("soft", default=False,
+                                 tooltip="Soft keyframe conditioning instead of a hard clean mask lock; allows arbitrary anchor length/offset."),
+            ],
+            outputs=[io.Custom(TELA_CONFIG_TYPE).Output(display_name="tela")],
+        )
+
+    @classmethod
+    def execute(cls, tela, side="tail", frames=39, at=0, audio=True, soft=False):
+        if not isinstance(tela, dict) or "options" not in tela:
+            raise TelaError("TelaH3Continue expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
+        side = str(side or "tail").strip().lower()
+        if side not in ("tail", "head"):
+            raise TelaError(f"Tela H3 Continue: unknown side {side!r}; choose tail or head")
+        frames = int(frames)
+        if frames < 0:
+            raise TelaError("Tela H3 Continue: frames must be >= 0 (0 = whole source clip)")
+        cfg = dict(tela)
+        cfg["continue"] = {
+            "side": side,
+            "frames": frames,
+            "at": int(at),
+            "audio": bool(audio),
+            "soft": bool(soft),
+        }
+        return io.NodeOutput(cfg)
