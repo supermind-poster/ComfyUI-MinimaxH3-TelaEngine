@@ -1455,7 +1455,13 @@ def _joint_anchored_windows(table, total_t: int, overlap_steps: int):
 # Tela H3 Context Windows — windowing settings carried on the Tela config.
 # --------------------------------------------------------------------------- #
 def _sigmas_to_tensor(sigmas):
-    """Validate and normalize a SIGMAS input to a 1D float32 CPU tensor."""
+    """Validate and normalize a SIGMAS input to a 1D float32 CPU tensor.
+
+    Fewer than 2 values is valid (zero denoising steps): the sampler passes the
+    input latent through unchanged, like stock ComfyUI does for an empty
+    schedule (denoise=0, or SplitSigmas cutting past the last sigma) and for a
+    single-sigma schedule.
+    """
     if sigmas is None:
         raise TelaError(
             "TelaH3Sampler: sigmas input is not connected. Connect a SIGMAS source "
@@ -1467,11 +1473,6 @@ def _sigmas_to_tensor(sigmas):
         except Exception as exc:
             raise TelaError(f"TelaH3Sampler: sigmas is not a tensor ({type(sigmas).__name__}).") from exc
     s = sigmas.detach().to(device="cpu", dtype=torch.float32).reshape(-1)
-    if s.numel() < 2:
-        raise TelaError(
-            f"TelaH3Sampler: sigmas must contain at least 2 values, got {s.numel()} "
-            "(empty sigmas usually means denoise=0 on the scheduler)."
-        )
     if not bool(torch.isfinite(s).all()):
         raise TelaError("TelaH3Sampler: sigmas contains non-finite values.")
     if not bool((s[1:] < s[:-1]).all()):
@@ -1705,7 +1706,7 @@ class TelaH3Sampler(io.ComfyNode):
                 io.Latent.Input("latent_image", tooltip="MiniMax H3 AV latent. Full generation starts from noise; partial sigmas start from the input latent noised to the first sigma; noise_mask steps are preserved (pins)."),
                 io.Int.Input("seed", default=0, min=0, max=2**32 - 1, tooltip="Noise seed."),
                 io.Combo.Input("tela_sampler", options=SAMPLER_NAMES, default="euler", tooltip="Tela denoising sampler (connect Tela Sampler Selector output, or pick directly)."),
-                io.Sigmas.Input("sigmas", tooltip="Standard descending SIGMAS tensor (e.g. Tela Basic Scheduler, a ComfyUI scheduler, SplitSigmas or ManualSigmas). Its step count is len(sigmas)-1; a partial schedule starts from the input latent noised to sigmas[0]."),
+                io.Sigmas.Input("sigmas", tooltip="Standard descending SIGMAS tensor (e.g. Tela Basic Scheduler, a ComfyUI scheduler, SplitSigmas or ManualSigmas). Its step count is len(sigmas)-1; a partial schedule starts from the input latent noised to sigmas[0]. An empty or single-sigma schedule runs zero steps and returns the input latent unchanged."),
                 io.Float.Input("video_shift", default=12.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 video grid (= shift_video). Must match the video_shift used by the scheduler."),
                 io.Float.Input("audio_shift", default=3.0, min=0.01, max=100.0, step=0.1, tooltip="Flow shift of the H3 audio grid (= shift_audio). audio_scale = video_shift / audio_shift (ComfyUI ModelSamplingAV)."),
                 io.Custom(TELA_PREVIEW_TYPE).Input("preview", optional=True,
@@ -1727,13 +1728,21 @@ class TelaH3Sampler(io.ComfyNode):
         audio_shift: float = 3.0,
         preview: str = None,
     ) -> io.NodeOutput:
-        cond_dict = positive[0][1] if len(positive[0]) > 1 else {}
         if not isinstance(tela, dict) or "options" not in tela:
             raise TelaError("TelaH3Sampler expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
         sampler_name = (tela_sampler or "").strip()
         if sampler_name not in SAMPLER_NAMES:
             raise TelaError(f"unknown Tela sampler {tela_sampler!r}; choose from {SAMPLER_NAMES}")
 
+        sigma_tensor = _sigmas_to_tensor(sigmas)
+        if sigma_tensor.numel() < 2:
+            # Stock ComfyUI semantics: an empty schedule (denoise=0, or a
+            # SplitSigmas cut past the last sigma) and a single-sigma schedule
+            # run zero denoising steps and return the input latent unchanged.
+            _say(f"sampler: sigmas has {sigma_tensor.numel()} value(s) -> no denoising steps; latent passed through unchanged")
+            return io.NodeOutput(dict(latent_image) if isinstance(latent_image, dict) else latent_image)
+
+        cond_dict = positive[0][1] if len(positive[0]) > 1 else {}
         text_states, tags = cls._extract_text(positive)
         video_latent, audio_latent, video_t, video_h, video_w, mask_video, mask_audio = cls._extract_latent(latent_image)
         refs = cond_dict.get("minimax_refs") or []
@@ -1750,7 +1759,6 @@ class TelaH3Sampler(io.ComfyNode):
         except Exception:
             pass
 
-        sigma_tensor = _sigmas_to_tensor(sigmas)
         steps_eff = int(sigma_tensor.shape[0]) - 1
 
         joint_table = cond_dict.get("obvpm_h3_joint")
