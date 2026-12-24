@@ -10,29 +10,33 @@
 |---|---|
 | `Tela H3 Load Diffusion` | Выпадающий список чекпоинтов + опции оптимизации движка → непрозрачный конфиг. |
 | `Tela H3 Load LoRA Stack` | Цепочка строк LoRA (имя/сила/включена), добавляемых в конфиг. |
-| `Tela H3 Sampler` | Замена KSampler: кондиционирование + AV-латент → прогон DiT Tela → очищенный AV-латент для штатного `VAEDecode`. |
-| `Tela Sampler Selector` / `Tela Scheduler Selector` | Выбор имени; выход — COMBO-значения для входов сэмплера `sampler_name` / `scheduler`. |
+| `Tela H3 Context Windows` | Настройки окон на конфиге: `comfy` (пошаговые окна движка Tela), `obvpm` (внешние окна с якорением по клипам) или `auto`. |
+| `Tela Basic Scheduler` | Аналог BasicScheduler ComfyUI для Tela: scheduler/steps/denoise/`video_shift` → стандартный тензор `SIGMAS`. |
+| `Tela H3 Sampler` | Замена KSampler: кондиционирование + AV-латент + `tela_sampler` + `sigmas` → прогон DiT Tela → очищенный AV-латент для штатного `VAEDecode`. |
+| `Tela Sampler Selector` / `Tela Scheduler Selector` | Выбор имени; COMBO-выходы для входа сэмплера `tela_sampler` и входа `scheduler` планировщика. |
 | `Tela H3 Preview` | Живое превью TAEH3: кадры каждого шага проигрываются анимацией 128px в превью прогресса сэмплера. |
 | `Tela H3 2K IC Refiner Encode` | Кодирование OBVPM 2K IC-рефайна: апскейл общего латента + in-context референсы по клипам + joint-таблица. Вход `layout` опционален. |
 | `Tela H3 Latent Info` | Геометрия H3-латента: кадры/ширина/высота (+ размеры под мегапиксельный бюджет). |
 
 ```
-Tela H3 Load Diffusion ──► Tela H3 Load LoRA Stack ──► Tela H3 Sampler ──► VAEDecode
-Tela Sampler Selector ────────────────────────────────►  sampler_name
-Tela Scheduler Selector ──────────────────────────────►  scheduler
-Tela H3 Preview ──────────────────────────────────────►  preview (опционально)
-MiniMaxH3ReferenceToVideo / Joint Conditioning ────────►  positive / latent_image
+Tela H3 Load Diffusion ──► Tela H3 Load LoRA Stack ──► Tela H3 Context Windows ──► Tela H3 Sampler ──► VAEDecode
+Tela Basic Scheduler ────────────────────── SIGMAS ───────────────────────────────►  sigmas
+Tela Sampler Selector ────────────────────────────────────────────────────────────►  tela_sampler
+Tela H3 Preview ──────────────────────────────────────────────────────────────────►  preview (опционально)
+MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────────────────────────────►  positive / latent_image
 ```
 
 ## Возможности сэмплера
 
-- **Планировщики**: список ComfyUI (`simple`, `sgm_uniform`, `karras`, `exponential`, `ddim_uniform`, `beta`, `normal`, `linear_quadratic`, `kl_optimal`, …) строится через `calculate_sigmas` ComfyUI на AV flow-сетке H3, поэтому `simple` совпадает со сдвинутыми узлами Tela и нативным сэмплингом H3. Отдельный переключатель `manual` позволяет задать свой список сигм по убыванию (число шагов тогда следует списку).
-- **Denoise**: семантика ComfyUI — `1.0` = полная генерация из шума; `< 1.0` = рефайн/апскейл от входного латента, зашумлённого до первой сигмы расписания.
+- **Расписание — снаружи**: `Tela Basic Scheduler` делает то же, что `BasicScheduler` ComfyUI (список планировщиков `simple`, `sgm_uniform`, `karras`, `exponential`, `ddim_uniform`, `beta`, `normal`, `linear_quadratic`, `kl_optimal`, …; `steps`; `denoise`) на AV flow-сетке H3 с `video_shift` и выдаёт обычный тензор `SIGMAS`. Сэмплер принимает `sigmas` напрямую, поэтому между ними работает любая стандартная нода сигм — `SplitSigmas` / `SplitSigmasDenoise` для low/high-проходов, `ManualSigmas` или сторонние планировщики.
+- **Denoise / частичные сигмы**: полное расписание стартует из шума; частичное — из входного латента, зашумлённого до `sigmas[0]`; расписание, заканчивающееся выше 0, получает обратное масштабирование шума как в ComfyUI (`x / (1 - sigma_last)`), чтобы выход high-сигм можно было подать в low-сигмы.
+- **Выбор сэмплера тоже снаружи**: вход `tela_sampler` (COMBO; подключите `Tela Sampler Selector` или выберите прямо на ноде).
 - **Маски/пины**: `noise_mask` латента (например, пины OBVPM) учитывается — маскированные шаги сохраняются точно, и в видео, и в аудио.
-- **Оконный режим — три слоя:**
-  - *Ручной* (`window_seconds > 0`): фиксированные скользящие окна, пирамидальное смешивание видео, размещение аудио по окнам, один общий шум на все окна.
-  - *Авто* (`window_seconds = 0`, по умолчанию): при multi-clip joint-таблице (split-cond таймлайны, extend/prepend) окна привязаны к клипам — перекрываются только по held head, которые есть в обоих клипах, и никогда через жёсткие склейки. Каждое окно рендерится под кондиционированием своего клипа.
-  - *Встроенный в движок*: во всех остальных случаях отправляется один запрос, и работает собственный оконный механизм Tela (авто-подгонка под VRAM либо `window-frames` / `window-overlap` / `window-blend` через `extra_options` лоадера). Внутри любого внешнего окна движок всё равно режет на окна, если слайс не помещается.
+- **Оконный режим** задаётся нодой `Tela H3 Context Windows` на конфиге:
+  - *comfy*: пошаговые окна движка Tela на одном запросе — `context_length`/`context_overlap` в кадрах (`17n+5`), `window_blend` (`auto` / `average` / `pin` / `warmup`), `sequential_steps` / `carry_frames`, `window_rope` (`local`/`global`). `average`/`warmup` требуют 0-history сэмплер; для multistep — `pin`.
+  - *obvpm*: внешние окна с якорением по клипам на OBVPM joint-таймлайне (окно/оверлап в секундах, clip-shaped 5k+2 шагов, смена кондиционирования только по held head), обычные скользящие окна для обычного кондиционирования.
+  - *auto* (по умолчанию): `obvpm` при multi-clip joint-таблице, иначе `comfy`.
+  - Без этой ноды сэмплер откатывается к старому авто-режиму: одно окно на клип для multi-clip joint-таймлайна; авто-окна движка только при нехватке VRAM на одиночный проход.
 - **Превью**: с подключённым декодером TAEH3 кадры каждого шага проигрываются как живая зацикленная анимация (APNG 128px) в превью прогресса сэмплера. Не подключено/обойдено — превью выключено (явно, а не по авто-умолчанию движка).
 - **Опции самодостаточны на каждый запуск**: каждый рендер начинается с `reset=on` (иначе движок объединяет опции `tela_set` с прошлым запуском, и переключатели вроде step-cache или старые LoRA «прилипают»).
 - **Применение LoRA**: fold на BF16/INT8 чекпоинтах; автоматически `:branch` на пред-квантованных self-contained W4A4/NVFP4 чекпоинтах (fold там запрещён). Плотные AdaLN-адаптеры на curve-form (pruned) чекпоинтах автоматически портируются в `.diff`/`.diff_b`, а метаданные ComfyUI (*.config) из портированных файлов вырезаются.
@@ -55,6 +59,7 @@ MiniMaxH3ReferenceToVideo / Joint Conditioning ────────►  posi
 
 ## Заметки и ограничения
 
+- **Переход со старых воркфлоу**: у сэмплера больше нет встроенных виджетов `sampler_name` / `scheduler` / `steps` / `denoise` / `manual` / `sigmas`(текст) / `window_seconds` / `overlap_seconds`. Переподключите `Tela H3 Sampler`: `tela_sampler` (из Tela Sampler Selector или комбо), `sigmas` (из Tela Basic Scheduler или любой SIGMAS-ноды); окна перенесите в `Tela H3 Context Windows` между LoRA-стеком и сэмплером.
 - **Версия движка важна**: некоторые опции есть только в свежих сборках Tela (например, `step-cache=liteca` отвергается старым `tela.dll`). Если опция не распознаётся — обновите движок через `install.py --force`.
 - **Шум**: seed запроса управляет seeded torch RNG (воспроизводимо по seed, но не бит-в-бит с philox-потоком Tela).
 - **Петлевые склейки (wrap tie)**: циклическая склейка, где последний дубль держит первый клип в хвосте (`wrap_tie`), сэмплером специально не обрабатывается — две копии рефайнятся независимо, и детализация на стыке петли может прыгать.
