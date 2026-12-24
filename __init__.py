@@ -22,7 +22,13 @@ Nodes:
 * ``TelaBasicScheduler`` — ComfyUI-style BasicScheduler producing a standard
   SIGMAS tensor on the H3 flow grid (scheduler, steps, denoise, video_shift).
 * ``TelaH3ContextWindows`` — window settings carried on the TELA_CONFIG
-  (comfy/per-step engine windows, obvpm per-clip outer windows, or auto).
+  (comfy/request-mode outer windows on Tela's H3 plan with split_cond,
+  obvpm per-clip outer windows, or auto; type=off passes through).
+* ``TelaH3Continue`` — settings for ``TelaH3Sampler``'s optional
+  ``continue_latent`` (hard tail/head mask anchor or soft keyframe, like
+  ``tela --extend``).
+* ``TelaH3SaveAVLatent`` / ``TelaH3LoadAVLatent`` — write/read Tela's
+  ``tela_av_latent_v1`` safetensors (video + audio).
 * ``TelaSamplerSelector`` / ``TelaSchedulerSelector`` — plain name pickers;
   connect their outputs to ``tela_sampler`` / the scheduler's ``scheduler``.
 * ``TelaH3LatentInfo`` — H3 latent geometry readout (frames/width/height and
@@ -43,12 +49,15 @@ from comfy_api.latest import ComfyExtension
 from .nodes import (
     TelaBasicScheduler,
     TelaH3ContextWindows,
+    TelaH3Continue,
     TelaH3LatentInfo,
+    TelaH3LoadAVLatent,
     TelaH3LoadDiffusion,
     TelaH3LoadLoraStack,
     TelaH3Preview,
     TelaH3RefinerEncode,
     TelaH3Sampler,
+    TelaH3SaveAVLatent,
     TelaSamplerSelector,
     TelaSchedulerSelector,
 )
@@ -107,6 +116,7 @@ class TelaEngineExtension(ComfyExtension):
     async def get_node_list(self):
         return [TelaH3LatentInfo, TelaH3LoadDiffusion, TelaH3LoadLoraStack, TelaH3Preview,
                 TelaH3RefinerEncode, TelaH3Sampler, TelaBasicScheduler, TelaH3ContextWindows,
+                TelaH3Continue, TelaH3SaveAVLatent, TelaH3LoadAVLatent,
                 TelaSamplerSelector, TelaSchedulerSelector]
 
 

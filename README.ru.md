@@ -10,9 +10,11 @@
 |---|---|
 | `Tela H3 Load Diffusion` | Выпадающий список чекпоинтов + опции оптимизации движка → непрозрачный конфиг. |
 | `Tela H3 Load LoRA Stack` | Цепочка строк LoRA (имя/сила/включена), добавляемых в конфиг. |
-| `Tela H3 Context Windows` | Настройки окон на конфиге с UI по типу: `off` (пропуск мимо), `comfy` (пошаговые окна движка Tela), `obvpm` (внешние окна с якорением по клипам) или `auto`. |
+| `Tela H3 Context Windows` | Настройки окон на конфиге с UI по типу: `off` (пропуск мимо), `comfy` (внешние окна запросов по плану окон H3 Tela, с `split_cond`/`blend`/`cut`), `obvpm` (внешние окна с якорением по клипам) или `auto`. |
 | `Tela Basic Scheduler` | Аналог BasicScheduler ComfyUI для Tela: scheduler/steps/denoise/`video_shift` → стандартный тензор `SIGMAS`. |
-| `Tela H3 Sampler` | Замена KSampler: кондиционирование + AV-латент + `tela_sampler` + `sigmas` → прогон DiT Tela → очищенный AV-латент для штатного `VAEDecode`. |
+| `Tela H3 Sampler` | Замена KSampler: кондиционирование + AV-латент + `tela_sampler` + `sigmas` → прогон DiT Tela → очищенный AV-латент для штатного `VAEDecode`. Опциональный `continue_latent` (якорь tail/head). |
+| `Tela H3 Continue` | Настройки для `continue_latent` сэмплера: сторона (tail/head), кадры, `at`, аудио, жёсткая маска или мягкий keyframe. |
+| `Tela H3 Save AV Latent` / `Tela H3 Load AV Latent` | Запись/чтение `tela_av_latent_v1` safetensors (видео + аудио) для `tela decode` / `--extend` и обмена латентами. |
 | `Tela Sampler Selector` / `Tela Scheduler Selector` | Выбор имени; COMBO-выходы для входа сэмплера `tela_sampler` и входа `scheduler` планировщика. |
 | `Tela H3 Preview` | Живое превью TAEH3: кадры каждого шага проигрываются анимацией 128px в превью прогресса сэмплера. |
 | `Tela H3 2K IC Refiner Encode` | Кодирование OBVPM 2K IC-рефайна: апскейл общего латента + in-context референсы по клипам + joint-таблица. Вход `layout` опционален. |
@@ -23,6 +25,9 @@ Tela H3 Load Diffusion ──► Tela H3 Load LoRA Stack ──► Tela H3 Conte
 Tela Basic Scheduler ────────────────────── SIGMAS ───────────────────────────────►  sigmas
 Tela Sampler Selector ────────────────────────────────────────────────────────────►  tela_sampler
 Tela H3 Preview ──────────────────────────────────────────────────────────────────►  preview (опционально)
+Tela H3 Continue ─────────────────────────────────────────────────────────────────►  (конфиг: настройки continue)
+Tela H3 Load AV Latent ───────────────────────────────────────────────────────────►  continue_latent (опционально)
+Tela H3 Sampler ──────────────────────────────────────────────────────────────────►  Tela H3 Save AV Latent
 MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────────────────────────────►  positive / latent_image
 ```
 
@@ -34,11 +39,13 @@ MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────
 - **Маски/пины**: `noise_mask` латента (например, пины OBVPM) учитывается — маскированные шаги сохраняются точно, и в видео, и в аудио.
 - **Оконный режим** задаётся нодой `Tela H3 Context Windows` на конфиге:
   - *off*: пропускает конфиг мимо без изменений, как будто ноды нет (настройки окон не добавляются).
-  - *comfy*: пошаговые окна движка Tela на одном запросе — `context_length`/`context_overlap` в кадрах (`17n+5`), `window_blend` (`auto` / `average` / `pin` / `warmup`), `sequential_steps` / `carry_frames`, `window_rope` (`local`/`global`). `average`/`warmup` требуют 0-history сэмплер; для multistep — `pin`.
+  - *comfy*: использует план окон H3 Tela (`context_length`/`context_overlap` в кадрах на сетке `17n+5`, с тем же снапом/шагом, что у Tela), но **в режиме запросов рендерит его как внешние окна**: отдельный запрос на окно, общий розыгрыш шума на всё видео, своё кондиционирование и обрезанные keyframes на окно, линейное смешивание видео и аудио по перекрытиям. **Ограничение:** режим запросов Tela не выполняет пошаговый MultiDiffusion — `window_blend` (`auto`/`average`/`pin`/`warmup`), `sequential_steps`, `carry_frames` и `window_rope` проверяются и пишутся в лог, но не применяются; настоящие пошаговые окна требуют поддержки окон в request-режиме Tela. `prefix_noise_aug` (0..0.5) передаётся движку. `split_cond` распределяет несколько кондиционеров (например, `Conditioning Combine`) по окнам по центру окна; `split_mode`: `blend` (линейное смешивание по всему ряду окон) или `cut` (жёсткая склейка на начале следующей области + 4-тиковый аудио-кроссфейд).
   - *obvpm*: внешние окна с якорением по клипам на OBVPM joint-таймлайне (окно/оверлап в секундах, clip-shaped 5k+2 шагов, смена кондиционирования только по held head), обычные скользящие окна для обычного кондиционирования.
   - *auto* (по умолчанию): `obvpm` при multi-clip joint-таблице, иначе `comfy`.
   - Нода показывает только настройки выбранного типа (`off` — ничего, `auto` — обе группы).
-  - Без этой ноды сэмплер откатывается к старому авто-режиму: одно окно на клип для multi-clip joint-таймлайна; авто-окна движка только при нехватке VRAM на одиночный проход.
+  - Без этой ноды сэмплер откатывается к старому авто-режиму: одно окно на клип для multi-clip joint-таймлайна; всё остальное — один запрос (в request-режиме нативная авто-оконность Tela по VRAM тоже не работает, поэтому для длинных клипов используйте Context Windows).
+- **Продолжение / extend**: опциональный вход `continue_latent` (настройки — `Tela H3 Continue`) закрепляет прошлый AV-латент как хвост или начало клипа, как `tela --extend`: жёсткий режим копирует его в чистый латент, пинит строки `noise_mask` (сетка видео `5+17k` / аудио `39+51k`, смещение кратно 17/51) и восстанавливает эти строки бит-в-бит даже после смешивания окон и обратного масштабирования частичных сигм; мягкий режим отправляет его keyframe'ом (любая длина/смещение). Конфликт с другими пинами — ошибка.
+- **Файлы AV-латента**: `Tela H3 Save AV Latent` / `Tela H3 Load AV Latent` пишут/читают `tela_av_latent_v1` safetensors (`video [24,T,H,W]`, опционально `audio [32,2,A]`) для `tela decode`, `--extend <latent>` и обмена латентами.
 - **Превью**: с подключённым декодером TAEH3 кадры каждого шага проигрываются как живая зацикленная анимация (APNG 128px) в превью прогресса сэмплера. Не подключено/обойдено — превью выключено (явно, а не по авто-умолчанию движка).
 - **Опции самодостаточны на каждый запуск**: каждый рендер начинается с `reset=on` (иначе движок объединяет опции `tela_set` с прошлым запуском, и переключатели вроде step-cache или старые LoRA «прилипают»).
 - **Применение LoRA**: fold на BF16/INT8 чекпоинтах; автоматически `:branch` на пред-квантованных self-contained W4A4/NVFP4 чекпоинтах (fold там запрещён). Плотные AdaLN-адаптеры на curve-form (pruned) чекпоинтах автоматически портируются в `.diff`/`.diff_b`, а метаданные ComfyUI (*.config) из портированных файлов вырезаются.
@@ -62,6 +69,7 @@ MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────
 ## Заметки и ограничения
 
 - **Переход со старых воркфлоу**: у сэмплера больше нет встроенных виджетов `sampler_name` / `scheduler` / `steps` / `denoise` / `manual` / `sigmas`(текст) / `window_seconds` / `overlap_seconds`. Переподключите `Tela H3 Sampler`: `tela_sampler` (из Tela Sampler Selector или комбо), `sigmas` (из Tela Basic Scheduler или любой SIGMAS-ноды); окна перенесите в `Tela H3 Context Windows` между LoRA-стеком и сэмплером.
+- **Оконный режим в request-режиме**: Tela игнорирует опции движка `window-*` (в том числе переданные через `extra_options`) и не выполняет пошаговый MultiDiffusion. Окна `comfy` рендерятся как отдельные запросы-окна и смешиваются линейно по перекрытиям; `window_blend` pin/warmup, `sequential_steps`, `carry_frames` и `window_rope` не применяются. `prefix_noise_aug` передаётся в запросе и требует DLL Tela, которая его читает (main Tela после PR #500 — например, пересобранная DLL в этой тестовой ветке); старые DLL могут отвергать запрос при ненулевом значении.
 - **Версия движка важна**: некоторые опции есть только в свежих сборках Tela (например, `step-cache=liteca` отвергается старым `tela.dll`). Если опция не распознаётся — обновите движок через `install.py --force`.
 - **Шум**: seed запроса управляет seeded torch RNG (воспроизводимо по seed, но не бит-в-бит с philox-потоком Tela).
 - **Петлевые склейки (wrap tie)**: циклическая склейка, где последний дубль держит первый клип в хвосте (`wrap_tie`), сэмплером специально не обрабатывается — две копии рефайнятся независимо, и детализация на стыке петли может прыгать.
@@ -70,12 +78,13 @@ MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────
 
 ## Файлы
 
-- `nodes.py` — все ноды (лоадер, LoRA-стек, сэмплер, превью, refiner encode, селекторы, latent info).
+- `nodes.py` — все ноды (лоадер, LoRA-стек, сэмплер, continue, save/load AV-латента, превью, refiner encode, селекторы, latent info).
+- `av_latent.py` — чтение/запись/нарезка `tela_av_latent_v1` + хелперы сетки H3.
 - `tela_binding.py` — ctypes-зеркало `engine.h` (ABI v5), кэш движка, проверка размеров структур, проводка прогресса/превью.
 - `tela_request.py` — синтез `request.safetensors` для DiT Tela (раскладка/позиции/патчи/шум/сигмы) из тензоров ComfyUI.
-- `windowing.py` — арифметика скользящих окон и смешивания (математика кадров OBVPM).
+- `windowing.py` — планирование окон и смешивание (план окон движка Tela + математика кадров OBVPM).
 - `adaln_port.py` — портирование dense→curve AdaLN LoRA в базис `adaln_t_table` чекпоинта.
 - `install.py` — установка движка Tela в `<node>/bin`.
 - `__init__.py` — `comfy_entrypoint`, мягкая проверка движка, хук выгрузки VRAM.
 - `docs/NODES.md` — полный справочник по нодам (EN).
-- `README.md` / `README.ru.md` — описание (EN / RU).
+- `README.md` — описание (EN).

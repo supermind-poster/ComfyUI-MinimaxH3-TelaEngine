@@ -107,6 +107,111 @@ def pyramid_weights(length: int, overlap: int, is_first: bool, is_last: bool) ->
     return w
 
 
+def engine_plan_windows(total_t: int, window_frames: int, window_overlap: int) -> list[tuple[int, int]]:
+    """H3 window plan mirroring tela's ``engine::plan_windows``.
+
+    Explicit ``window_frames`` snaps to 5k+2 latent steps and the stride follows
+    ``choose_window_stride`` (phase-0 starts on multiples of 5); the final window
+    is anchored flush to ``total_t``. Falls back to one window when the clip is
+    not on the H3 window grid or fits in a single window.
+    """
+    total_t = int(total_t)
+    if total_t <= 0:
+        return []
+    if total_t < 12 or (total_t - 2) % 5 != 0:
+        return [(0, total_t)]
+    win_t = snap_window_tokens(window_frames)
+    if total_t <= win_t:
+        return [(0, total_t)]
+    stride = choose_window_stride(win_t, int(window_overlap))
+    starts: list[int] = []
+    s = 0
+    while s + win_t < total_t:
+        starts.append(s)
+        s += stride
+    last = total_t - win_t
+    if not starts or starts[-1] != last:
+        starts.append(last)
+    return [(int(s), int(win_t)) for s in starts]
+
+
+def snap_window_tokens(frames: int) -> int:
+    """Snap window frames to 5k+2 latent steps (engine::snap_window_tokens)."""
+    j = max(2, (int(frames) - 5 + 8) // 17)
+    return 5 * j + 2
+
+
+def choose_window_stride(win_t: int, window_overlap: int) -> int:
+    """Engine window stride in latent steps (pack.cpp choose_window_stride)."""
+    win_t = int(win_t)
+    window_overlap = int(window_overlap)
+    if window_overlap > 0:
+        want_o = int(round(float(window_overlap) * 5.0 / 17.0))
+        want_o = max(5, min(win_t - 5, want_o))
+        spaced = ((win_t - want_o + 2) // 5) * 5
+        return max(5, min(win_t - 5, spaced))
+    if win_t >= 27:
+        return win_t - 12
+    if win_t == 22:
+        return 15
+    return max(5, ((win_t - 7) // 5) * 5)
+
+
+def window_audio_ticks(latent_t: int) -> int:
+    return int(round(pixel_frames(int(latent_t)) * FRAME_RESCALE))
+
+
+def engine_window_audio_bounds(start: int, length: int, total_t: int, total_audio_t: int,
+                               index: int, count: int) -> tuple[int, int]:
+    """Audio slice [a0, a1) of an engine-window plan window (tela ``build_window_span``).
+
+    Every window owns ``min(total_audio_t, window_audio_ticks(length))`` ticks:
+    the first and middle windows start at nearest-int of the window's video
+    origin, the last window is anchored flush to ``total_audio_t`` (so the last
+    two windows can share the same audio slice when the last video window is a
+    short flush step).
+    """
+    total_a = int(total_audio_t)
+    if total_a <= 0:
+        return 0, 0
+    win_a = min(total_a, window_audio_ticks(int(length)))
+    if win_a <= 0:
+        return 0, 0
+    if int(index) + 1 == int(count):
+        a0 = total_a - win_a
+    else:
+        origin = frame_at_latent(int(start)) * FRAME_RESCALE
+        a0 = max(0, min(int(round(origin)), total_a - win_a))
+    return a0, a0 + win_a
+
+
+def select_cond_for_window(start: int, length: int, total_t: int, n_conds: int) -> int:
+    """ComfyUI split_conds_to_windows region: center-ratio index into N conds."""
+    if n_conds <= 1:
+        return 0
+    end = int(start) + int(length) - 1
+    center_ratio = (int(start) + end) / (2.0 * float(max(1, total_t)))
+    return max(0, min(n_conds - 1, int(center_ratio * n_conds)))
+
+
+def group_cond_regions(windows: list[tuple[int, int]], total_t: int, n_conds: int) -> list[dict]:
+    """Group consecutive context windows with the same split-cond region.
+
+    Returns dicts ``{"start", "end", "cond", "windows"}`` in timeline order.
+    Adjacent regions overlap by the window overlap (their boundary windows
+    overlap), matching the global window grid.
+    """
+    groups: list[dict] = []
+    for s, l in windows:
+        cond = select_cond_for_window(s, l, total_t, n_conds)
+        if groups and groups[-1]["cond"] == cond:
+            groups[-1]["end"] = s + l
+            groups[-1]["windows"].append((s, l))
+        else:
+            groups.append({"start": s, "end": s + l, "cond": cond, "windows": [(s, l)]})
+    return groups
+
+
 def clip_shaped(length: int) -> int:
     """Nearest H3 clip-shaped window length: 5j+2 latent steps (j >= 1).
 
