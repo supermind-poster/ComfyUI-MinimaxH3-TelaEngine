@@ -10,7 +10,8 @@ Usage (from this folder, with the same Python ComfyUI uses):
     python install.py --dest DIR      # install somewhere else (default: <node>/bin)
     python install.py --force         # overwrite an existing install
 
-The engine lands in ``bin/`` next to this script; ``tela_binding.py`` looks
+Targets Tela v0.6.0 (ABI v5; request format unchanged from PR #500). The
+engine lands in ``bin/`` next to this script; ``tela_binding.py`` looks
 there first. Only the DLLs the C ABI needs are copied (tela.dll, the w4a4
 runtime if present, cublasLt/cudart). Afterwards the DLL is loaded once to
 verify ABI v5 and report its sizes.

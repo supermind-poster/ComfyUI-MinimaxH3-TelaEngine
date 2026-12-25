@@ -21,6 +21,13 @@ options (widgets + `extra_options`), auto `models=<ComfyUI root>` (only when
 not set explicitly and no `COMFYUI_MODELS`/`TELA_MODELS` env), LoRAs, then
 `steps=…`, `decode=off`, sampler-appended `preview=…` and `shift=…`.
 
+Target engine: **Tela v0.6.0** (C ABI v5; request layout unchanged since
+PR #500). v0.6.0 adds the unified host/VRAM memory ledger, streaming decode,
+Windows WDDM/NTFS robustness and H3/INT8 quant-loading fixes, while `window-*`
+engine options remain native-windowed-CLI only (not request mode). Install or
+upgrade with `python install.py --download --force` (`--cuda cu134` default,
+`--cuda cu128` fallback) or `--source <v0.6.0 bin dir>`.
+
 ### LoRA application: `:fold` vs `:branch`
 
 - BF16/INT8 checkpoints: LoRAs are emitted plain (`lora=<path>:<strength>`)
