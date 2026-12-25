@@ -13,7 +13,8 @@ Usage (from this folder, with the same Python ComfyUI uses):
 Targets Tela v0.6.0 (ABI v5; request format unchanged from PR #500). The
 engine lands in ``bin/`` next to this script; ``tela_binding.py`` looks
 there first. Only the DLLs the C ABI needs are copied (tela.dll, the w4a4
-runtime if present, cublasLt/cudart). Afterwards the DLL is loaded once to
+runtime if present, cublasLt/cudart, and Tela v0.6.0's FFmpeg codec-gazer
+DLLs avcodec-59/avformat-59/avutil-57). Afterwards the DLL is loaded once to
 verify ABI v5 and report its sizes.
 """
 from __future__ import annotations
@@ -34,7 +35,7 @@ PACK_DIR = Path(__file__).resolve().parent
 DEFAULT_DEST = PACK_DIR / "bin"
 RELEASE_API = "https://api.github.com/repos/sfumato-ai/tela/releases/latest"
 EXPECTED_ABI = 5
-DLL_PREFIXES = ("tela", "libtela_w4a4", "cublasLt", "cudart")
+DLL_PREFIXES = ("tela", "libtela_w4a4", "cublasLt", "cudart", "avcodec", "avformat", "avutil")
 
 
 def log(msg: str) -> None:
