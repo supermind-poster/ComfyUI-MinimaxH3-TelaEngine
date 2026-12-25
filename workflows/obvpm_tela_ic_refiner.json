@@ -1,8 +1,8 @@
 {
-  "id": "4acd2954-1815-44e5-ae90-0c68eb0c638f",
+  "id": "b1cbc97b-f638-401d-9678-e2a27ec2bd7e",
   "revision": 0,
-  "last_node_id": 2104,
-  "last_link_id": 4195,
+  "last_node_id": 2105,
+  "last_link_id": 4197,
   "nodes": [
     {
       "id": 1390,
@@ -93,11 +93,11 @@
         3100
       ],
       "size": [
-        280,
-        670
+        290,
+        690
       ],
       "flags": {},
-      "order": 55,
+      "order": 56,
       "mode": 0,
       "properties": {
         "cnr_id": "comfy-core",
@@ -342,7 +342,7 @@
         60
       ],
       "flags": {},
-      "order": 58,
+      "order": 59,
       "mode": 2,
       "properties": {
         "cnr_id": "comfy-core",
@@ -566,7 +566,7 @@
         140
       ],
       "flags": {},
-      "order": 46,
+      "order": 47,
       "mode": 2,
       "properties": {
         "cnr_id": "comfyui-obvpm-timeline",
@@ -675,14 +675,14 @@
       "type": "H3JointAudioMask",
       "pos": [
         1440,
-        4090
+        4100
       ],
       "size": [
         260,
         60
       ],
       "flags": {},
-      "order": 65,
+      "order": 66,
       "mode": 2,
       "properties": {
         "cnr_id": "comfyui-obvpm-timeline",
@@ -824,7 +824,7 @@
         240
       ],
       "flags": {},
-      "order": 70,
+      "order": 71,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm-timeline",
@@ -975,7 +975,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 42,
+      "order": 43,
       "mode": 0,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1024,7 +1024,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 43,
+      "order": 44,
       "mode": 0,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1073,7 +1073,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 44,
+      "order": 45,
       "mode": 0,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1156,7 +1156,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 56,
+      "order": 57,
       "mode": 0,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1205,7 +1205,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 72,
+      "order": 73,
       "mode": 0,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1254,7 +1254,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 73,
+      "order": 74,
       "mode": 2,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1304,7 +1304,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 57,
+      "order": 58,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -1383,7 +1383,7 @@
         80
       ],
       "flags": {},
-      "order": 68,
+      "order": 69,
       "mode": 0,
       "properties": {
         "cnr_id": "comfy-core",
@@ -1493,7 +1493,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 48,
+      "order": 49,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -1633,7 +1633,7 @@
         220
       ],
       "flags": {},
-      "order": 61,
+      "order": 62,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm-timeline",
@@ -1752,7 +1752,7 @@
           "name": "*",
           "type": "*",
           "links": [
-            4123
+            4196
           ]
         }
       ],
@@ -1908,7 +1908,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 63,
+      "order": 64,
       "mode": 0,
       "properties": {
         "Node name for S&R": "SetNode",
@@ -1955,7 +1955,7 @@
         240
       ],
       "flags": {},
-      "order": 71,
+      "order": 72,
       "mode": 2,
       "properties": {
         "cnr_id": "comfyui-obvpm-timeline",
@@ -2153,7 +2153,7 @@
         1120
       ],
       "flags": {},
-      "order": 45,
+      "order": 46,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm-timeline",
@@ -2528,7 +2528,7 @@
         120
       ],
       "flags": {},
-      "order": 60,
+      "order": 61,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -2823,7 +2823,7 @@
         160
       ],
       "flags": {},
-      "order": 47,
+      "order": 48,
       "mode": 4,
       "properties": {
         "cnr_id": "comfy-core",
@@ -2931,7 +2931,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 52,
+      "order": 53,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -3269,7 +3269,7 @@
         40
       ],
       "flags": {},
-      "order": 69,
+      "order": 70,
       "mode": 2,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -3413,7 +3413,7 @@
         30
       ],
       "flags": {},
-      "order": 62,
+      "order": 63,
       "mode": 2,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -3450,7 +3450,7 @@
         90
       ],
       "flags": {},
-      "order": 49,
+      "order": 50,
       "mode": 0,
       "properties": {
         "aux_id": "supermind-poster/ComfyUI-TelaEngine",
@@ -3558,7 +3558,7 @@
         40
       ],
       "flags": {},
-      "order": 66,
+      "order": 67,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -3601,7 +3601,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 51,
+      "order": 52,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -3932,7 +3932,7 @@
         240
       ],
       "flags": {},
-      "order": 59,
+      "order": 60,
       "mode": 2,
       "properties": {
         "aux_id": "supermind-poster/ComfyUI-TelaEngine",
@@ -4022,7 +4022,7 @@
         460
       ],
       "flags": {},
-      "order": 64,
+      "order": 65,
       "mode": 0,
       "properties": {
         "aux_id": "supermind-poster/ComfyUI-TelaEngine",
@@ -4071,6 +4071,12 @@
           "shape": 7,
           "type": "TELA_PREVIEW",
           "link": 4120
+        },
+        {
+          "name": "continue_latent",
+          "shape": 7,
+          "type": "LATENT",
+          "link": null
         }
       ],
       "outputs": [
@@ -4110,7 +4116,7 @@
         420
       ],
       "flags": {},
-      "order": 67,
+      "order": 68,
       "mode": 2,
       "properties": {
         "aux_id": "supermind-poster/ComfyUI-TelaEngine",
@@ -4122,7 +4128,7 @@
         {
           "name": "tela",
           "type": "TELA_CONFIG",
-          "link": 4123
+          "link": 4197
         },
         {
           "name": "positive",
@@ -4160,6 +4166,12 @@
           "shape": 7,
           "type": "TELA_PREVIEW",
           "link": 4133
+        },
+        {
+          "name": "continue_latent",
+          "shape": 7,
+          "type": "LATENT",
+          "link": null
         }
       ],
       "outputs": [
@@ -4265,7 +4277,7 @@
         90
       ],
       "flags": {},
-      "order": 50,
+      "order": 51,
       "mode": 0,
       "properties": {
         "aux_id": "supermind-poster/ComfyUI-TelaEngine",
@@ -4574,7 +4586,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 53,
+      "order": 54,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -4719,7 +4731,7 @@
         "simple",
         20,
         1,
-        false,
+        true,
         "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"
       ],
       "widgets_values_named": {
@@ -4727,7 +4739,7 @@
         "scheduler": "simple",
         "value": 20,
         "value_1": 1,
-        "switch": false,
+        "switch": true,
         "value_4": "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"
       },
       "shape": 1
@@ -4746,7 +4758,7 @@
       "flags": {
         "collapsed": true
       },
-      "order": 54,
+      "order": 55,
       "mode": 0,
       "properties": {
         "cnr_id": "comfyui-obvpm",
@@ -4909,7 +4921,7 @@
         "simple",
         3,
         0.2,
-        false,
+        true,
         "0.834942, 0.696852, 0.468753, 0.0"
       ],
       "widgets_values_named": {
@@ -4917,10 +4929,57 @@
         "scheduler": "simple",
         "value": 3,
         "value_1": 0.2,
-        "switch": false,
+        "switch": true,
         "value_4": "0.834942, 0.696852, 0.468753, 0.0"
       },
       "shape": 1
+    },
+    {
+      "id": 2105,
+      "type": "TelaH3ContextWindows",
+      "pos": [
+        1440,
+        4250
+      ],
+      "size": [
+        270.8189453125,
+        106
+      ],
+      "flags": {},
+      "order": 42,
+      "mode": 2,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "d6073b3bd66d09e8f8ff05bed469705aaf77547d",
+        "Node name for S&R": "TelaH3ContextWindows",
+        "obvpm_group_muted": true
+      },
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 4196
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            4197
+          ]
+        }
+      ],
+      "widgets_values": [
+        "obvpm",
+        5,
+        1.25
+      ],
+      "widgets_values_named": {
+        "type": "obvpm",
+        "type.window_seconds": 5,
+        "type.overlap_seconds": 1.25
+      }
     }
   ],
   "links": [
@@ -5165,46 +5224,6 @@
       "LATENT"
     ],
     [
-      2209,
-      751,
-      1,
-      1216,
-      3,
-      "AUDIO"
-    ],
-    [
-      2262,
-      1228,
-      2,
-      1216,
-      4,
-      "OBVPM_H3_PINS"
-    ],
-    [
-      2309,
-      1228,
-      0,
-      1216,
-      5,
-      "CONDITIONING"
-    ],
-    [
-      2725,
-      1476,
-      0,
-      1228,
-      4,
-      "OBVPM_H3_PINSPECS"
-    ],
-    [
-      2632,
-      1350,
-      1,
-      1434,
-      5,
-      "LATENT"
-    ],
-    [
       3845,
       1975,
       0,
@@ -5253,22 +5272,6 @@
       "LATENT"
     ],
     [
-      4003,
-      2050,
-      0,
-      1434,
-      4,
-      "CONDITIONING"
-    ],
-    [
-      4004,
-      2050,
-      2,
-      1434,
-      6,
-      "OBVPM_H3_JOINT"
-    ],
-    [
       4121,
       2070,
       0,
@@ -5301,38 +5304,6 @@
       "TELA_CONFIG"
     ],
     [
-      4001,
-      1349,
-      1,
-      2050,
-      3,
-      "OBVPM_H3_JOINT"
-    ],
-    [
-      3998,
-      1966,
-      0,
-      2050,
-      4,
-      "LATENT_UPSCALE_MODEL"
-    ],
-    [
-      4005,
-      1953,
-      0,
-      2050,
-      1,
-      "CLIP"
-    ],
-    [
-      4006,
-      1953,
-      1,
-      2050,
-      2,
-      "VAE"
-    ],
-    [
       4139,
       2075,
       0,
@@ -5363,6 +5334,126 @@
       1659,
       2,
       "VAE"
+    ],
+    [
+      4188,
+      2102,
+      0,
+      2101,
+      0,
+      "COMBO"
+    ],
+    [
+      4189,
+      2102,
+      1,
+      2101,
+      1,
+      "SIGMAS"
+    ],
+    [
+      4190,
+      2104,
+      0,
+      2103,
+      0,
+      "COMBO"
+    ],
+    [
+      4191,
+      2104,
+      1,
+      2103,
+      1,
+      "SIGMAS"
+    ],
+    [
+      4110,
+      1489,
+      0,
+      2070,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      4111,
+      1228,
+      0,
+      2070,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      4112,
+      1228,
+      1,
+      2070,
+      2,
+      "LATENT"
+    ],
+    [
+      4113,
+      1491,
+      0,
+      2070,
+      3,
+      "INT"
+    ],
+    [
+      4124,
+      2050,
+      0,
+      2071,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      4125,
+      1363,
+      0,
+      2071,
+      2,
+      "LATENT"
+    ],
+    [
+      4126,
+      1480,
+      0,
+      2071,
+      3,
+      "INT"
+    ],
+    [
+      4192,
+      2007,
+      0,
+      2070,
+      5,
+      "SIGMAS"
+    ],
+    [
+      4193,
+      2008,
+      1,
+      2071,
+      5,
+      "SIGMAS"
+    ],
+    [
+      4194,
+      2007,
+      1,
+      2070,
+      4,
+      "COMBO"
+    ],
+    [
+      4195,
+      2008,
+      0,
+      2071,
+      4,
+      "COMBO"
     ],
     [
       3166,
@@ -5427,22 +5518,6 @@
       797,
       8,
       "IMAGE"
-    ],
-    [
-      3144,
-      1653,
-      16,
-      797,
-      27,
-      "AUDIO"
-    ],
-    [
-      3145,
-      1653,
-      17,
-      797,
-      28,
-      "AUDIO"
     ],
     [
       3131,
@@ -5565,6 +5640,22 @@
       "AUDIO"
     ],
     [
+      3144,
+      1653,
+      16,
+      797,
+      27,
+      "AUDIO"
+    ],
+    [
+      3145,
+      1653,
+      17,
+      797,
+      28,
+      "AUDIO"
+    ],
+    [
       3098,
       1280,
       0,
@@ -5597,68 +5688,92 @@
       "TELA_CONFIG"
     ],
     [
-      4188,
-      2102,
-      0,
-      2101,
-      0,
-      "COMBO"
-    ],
-    [
-      4189,
-      2102,
+      2209,
+      751,
       1,
-      2101,
-      1,
-      "SIGMAS"
+      1216,
+      3,
+      "AUDIO"
     ],
     [
-      4190,
-      2104,
-      0,
-      2103,
-      0,
-      "COMBO"
+      2262,
+      1228,
+      2,
+      1216,
+      4,
+      "OBVPM_H3_PINS"
     ],
     [
-      4191,
-      2104,
-      1,
-      2103,
-      1,
-      "SIGMAS"
-    ],
-    [
-      4110,
-      1489,
-      0,
-      2070,
-      0,
-      "TELA_CONFIG"
-    ],
-    [
-      4111,
+      2309,
       1228,
       0,
-      2070,
-      1,
+      1216,
+      5,
       "CONDITIONING"
     ],
     [
-      4112,
+      2725,
+      1476,
+      0,
       1228,
+      4,
+      "OBVPM_H3_PINSPECS"
+    ],
+    [
+      4003,
+      2050,
+      0,
+      1434,
+      4,
+      "CONDITIONING"
+    ],
+    [
+      2632,
+      1350,
       1,
-      2070,
-      2,
+      1434,
+      5,
       "LATENT"
     ],
     [
-      4113,
-      1491,
+      4004,
+      2050,
+      2,
+      1434,
+      6,
+      "OBVPM_H3_JOINT"
+    ],
+    [
+      4005,
+      1953,
       0,
-      2070,
+      2050,
+      1,
+      "CLIP"
+    ],
+    [
+      4006,
+      1953,
+      1,
+      2050,
+      2,
+      "VAE"
+    ],
+    [
+      4001,
+      1349,
+      1,
+      2050,
       3,
-      "INT"
+      "OBVPM_H3_JOINT"
+    ],
+    [
+      3998,
+      1966,
+      0,
+      2050,
+      4,
+      "LATENT_UPSCALE_MODEL"
     ],
     [
       4120,
@@ -5669,38 +5784,6 @@
       "TELA_PREVIEW"
     ],
     [
-      4123,
-      1400,
-      0,
-      2071,
-      0,
-      "TELA_CONFIG"
-    ],
-    [
-      4124,
-      2050,
-      0,
-      2071,
-      1,
-      "CONDITIONING"
-    ],
-    [
-      4125,
-      1363,
-      0,
-      2071,
-      2,
-      "LATENT"
-    ],
-    [
-      4126,
-      1480,
-      0,
-      2071,
-      3,
-      "INT"
-    ],
-    [
       4133,
       2000,
       0,
@@ -5709,36 +5792,20 @@
       "TELA_PREVIEW"
     ],
     [
-      4192,
-      2007,
+      4196,
+      1400,
       0,
-      2070,
-      5,
-      "SIGMAS"
+      2105,
+      0,
+      "TELA_CONFIG"
     ],
     [
-      4193,
-      2008,
-      1,
-      2071,
-      5,
-      "SIGMAS"
-    ],
-    [
-      4194,
-      2007,
-      1,
-      2070,
-      4,
-      "COMBO"
-    ],
-    [
-      4195,
-      2008,
+      4197,
+      2105,
       0,
       2071,
-      4,
-      "COMBO"
+      0,
+      "TELA_CONFIG"
     ]
   ],
   "floatingLinks": [
@@ -5867,8 +5934,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -6134,8 +6201,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -6592,8 +6659,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -6758,8 +6825,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -6924,8 +6991,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -7556,8 +7623,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -8065,8 +8132,8 @@
         "version": 1,
         "state": {
           "lastGroupId": 69,
-          "lastNodeId": 2104,
-          "lastLinkId": 4195,
+          "lastNodeId": 2105,
+          "lastLinkId": 4197,
           "lastRerouteId": 387
         },
         "revision": 0,
@@ -8606,10 +8673,10 @@
     "ue_links": [],
     "links_added_by_ue": [],
     "ds": {
-      "scale": 1.567998035064527,
+      "scale": 0.4129028893230109,
       "offset": [
-        -1161.9798479549454,
-        -3836.1261734380178
+        2917.1002466283066,
+        -3338.417437770137
       ]
     },
     "linkExtensions": []
@@ -8617,8 +8684,8 @@
   "extensions": {
     "seed_widgets": {
       "765": 0,
-      "1359": 0,
-      "1488": 0
+      "2070": 0,
+      "2071": 0
     }
   },
   "version": 0.4,
