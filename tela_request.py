@@ -223,36 +223,38 @@ def _squeeze_batch_audio(z) -> torch.Tensor:
 def _expand_video_mask(mask, t, h, w):
     """ComfyUI ``noise_mask`` video part -> engine ``mask_video`` [24, t, h, w] f32.
 
-    Accepts [T,H,W] / [1,T,H,W] / [1,1,T,H,W] (OBVPM writes the last). 1 = generate,
-    0 = preserve: the engine builds the start from noise/clean per mask and returns
-    preserved regions unchanged (steps::mask_input / mask_output). None -> empty
-    (engine treats an empty mask as fully open)."""
+    Accepts [T,H,W] / [1,T,H,W] / [1,1,T,H,W] (OBVPM writes the last) and
+    already-expanded [24,T,H,W] / batched [1,24,T,H,W] / [1,1,24,T,H,W].
+    1 = generate, 0 = preserve: the engine builds the start from noise/clean
+    per mask and returns preserved regions unchanged (steps::mask_input /
+    mask_output). None -> empty (engine treats an empty mask as fully open)."""
     if mask is None:
         return torch.zeros((0,), dtype=torch.float32)
     m = _cpu_float(mask)
-    if m.ndim == 4 and m.shape[0] == LATENT_CHANNELS:
-        return m.contiguous()
+    # Drop leading batch/stream singleton dims, but never the T axis: for T=1
+    # the unbatched canonical form is [1,H,W] and must stay 3-D.
     while m.ndim > 3 and m.shape[0] == 1:
         m = m.squeeze(0)
-    if m.ndim == 3 and m.shape[0] == 1:
-        m = m.squeeze(0)
-    if tuple(m.shape) != (t, h, w):
-        raise RequestSynthError(f"video denoise mask {tuple(m.shape)} != latent ({t}, {h}, {w})")
-    return m.unsqueeze(0).expand(LATENT_CHANNELS, -1, -1, -1).contiguous()
+    if m.ndim == 4 and tuple(m.shape) == (LATENT_CHANNELS, t, h, w):
+        return m.contiguous()
+    if m.ndim == 3 and tuple(m.shape) == (t, h, w):
+        return m.unsqueeze(0).expand(LATENT_CHANNELS, -1, -1, -1).contiguous()
+    raise RequestSynthError(f"video denoise mask {tuple(m.shape)} != latent ({t}, {h}, {w})")
 
 
 def _expand_audio_mask(mask, t):
     """ComfyUI ``noise_mask`` audio part -> engine ``mask_audio`` [32, 2, t] f32.
 
     Accepts [t] / [1,t] / [1,1,t] (scalar per step), [2,t] / [1,2,t] (per-stream,
-    as OBVPM pins write it) and an already-expanded [32,2,t]."""
+    as OBVPM pins write it), and already-expanded [32,2,t] / batched
+    [1,32,2,t] / [1,1,32,2,t] (some nodes hand back the full engine shape)."""
     if mask is None:
         return torch.zeros((0,), dtype=torch.float32)
     m = _cpu_float(mask)
-    if m.ndim == 3 and tuple(m.shape) == (AUDIO_IN, AUDIO_STREAMS, t):
-        return m.contiguous()
     while m.ndim > 1 and m.shape[0] == 1:
         m = m.squeeze(0)
+    if m.ndim == 3 and tuple(m.shape) == (AUDIO_IN, AUDIO_STREAMS, t):
+        return m.contiguous()
     if m.ndim == 2 and tuple(m.shape) == (AUDIO_STREAMS, t):
         return m.unsqueeze(0).expand(AUDIO_IN, AUDIO_STREAMS, t).contiguous()
     if m.ndim != 1 or int(m.shape[0]) != t:
