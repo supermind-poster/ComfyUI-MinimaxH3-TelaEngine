@@ -5,6 +5,7 @@ Usage (from this folder, with the same Python ComfyUI uses):
 
     python install.py                 # copy from a local Tela install if present, else download
     python install.py --download      # download the latest GitHub release (cu134 by default)
+    python install.py --version v0.6.1 --force  # download an explicit release tag
     python install.py --cuda cu128    # download the CUDA 12.8 build instead
     python install.py --source DIR    # copy DLLs from an explicit folder (e.g. a Tela install)
     python install.py --dest DIR      # install somewhere else (default: <node>/bin)
@@ -24,9 +25,12 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -34,6 +38,8 @@ from pathlib import Path
 PACK_DIR = Path(__file__).resolve().parent
 DEFAULT_DEST = PACK_DIR / "bin"
 RELEASE_API = "https://api.github.com/repos/sfumato-ai/tela/releases/latest"
+RELEASES_URL = "https://github.com/sfumato-ai/tela/releases"
+LATEST_RELEASE_URL = RELEASES_URL + "/latest"
 EXPECTED_ABI = 5
 DLL_PREFIXES = ("tela", "libtela_w4a4", "cublasLt", "cudart", "avcodec", "avformat", "avutil")
 
@@ -78,10 +84,78 @@ def local_install_dirs() -> list[Path]:
     return [d for d in dirs if d.is_dir() and (d / "tela.dll").is_file()]
 
 
+def _github_headers(accept: str = "") -> dict:
+    headers = {"User-Agent": "ComfyUI-TelaEngine-install"}
+    if accept:
+        headers["Accept"] = accept
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def http_get_json(url: str) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": "ComfyUI-TelaEngine-install"})
+    req = urllib.request.Request(url, headers=_github_headers("application/vnd.github+json"))
     with urllib.request.urlopen(req, timeout=60) as resp:
         return json.load(resp)
+
+
+def http_get_text(url: str, timeout: int = 60) -> str:
+    req = urllib.request.Request(url, headers=_github_headers())
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def resolve_latest_tag() -> str:
+    """Resolve the latest release tag without spending GitHub API quota.
+
+    GitHub's web ``/releases/latest`` redirects to ``/releases/tag/<tag>``;
+    that is not subject to the unauthenticated API's 60-requests/hour limit.
+    Falls back to the API (which can use GITHUB_TOKEN/GH_TOKEN) if the
+    redirect cannot be parsed.
+    """
+    try:
+        req = urllib.request.Request(
+            LATEST_RELEASE_URL, headers=_github_headers())
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            final_url = resp.geturl()
+        m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+        if m:
+            return urllib.parse.unquote(m.group(1))
+    except Exception as exc:
+        log(f"latest-release redirect lookup failed ({exc}); trying GitHub API")
+    try:
+        rel = http_get_json(RELEASE_API)
+        tag = str(rel.get("tag_name") or "").strip()
+        if tag:
+            return tag
+    except Exception as exc:
+        raise SystemExit(
+            "could not determine the latest Tela release tag "
+            f"({exc}). Pass --version <tag> (for example --version v0.6.1) "
+            "or set TELA_RELEASE_TAG."
+        )
+    raise SystemExit(
+        "could not determine the latest Tela release tag. "
+        "Pass --version <tag> (for example --version v0.6.1) or set TELA_RELEASE_TAG."
+    )
+
+
+def release_checksums(tag: str) -> dict:
+    """Best-effort SHA256SUMS.txt map for a release tag."""
+    url = f"{RELEASES_URL}/download/{urllib.parse.quote(tag)}/SHA256SUMS.txt"
+    try:
+        text = http_get_text(url)
+    except Exception as exc:
+        log(f"checksum file unavailable ({exc}); skipping SHA256SUMS verification")
+        return {}
+    out = {}
+    for line in text.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            name = parts[-1].lstrip("*").replace("\\", "/").split("/")[-1]
+            out[name] = parts[0].lower()
+    return out
 
 
 def http_download(url: str, dest: Path) -> Path:
@@ -108,25 +182,35 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def download_release(cuda: str, dest: Path) -> list[Path]:
-    log(f"querying latest Tela release ({RELEASE_API})")
-    rel = http_get_json(RELEASE_API)
-    tag = rel.get("tag_name", "?")
+def download_release(cuda: str, dest: Path, version: str = "") -> list[Path]:
+    tag = (version or os.environ.get("TELA_RELEASE_TAG") or "").strip()
+    if tag:
+        log(f"using Tela release {tag}")
+    else:
+        log(f"resolving latest Tela release ({LATEST_RELEASE_URL})")
+        tag = resolve_latest_tag()
+        log(f"latest Tela release is {tag}")
     want = f"tela-windows-x86_64-{cuda}.zip"
-    asset = next((a for a in rel.get("assets", []) if a.get("name") == want), None)
-    if asset is None:
-        available = [a.get("name") for a in rel.get("assets", [])]
-        raise SystemExit(f"asset {want} not found in release {tag}; assets: {available}")
-    log(f"release {tag}: downloading {want} ({asset.get('size', 0) / 1e6:.0f} MB)")
+    url = f"{RELEASES_URL}/download/{urllib.parse.quote(tag)}/{want}"
+    log(f"downloading {want} from {url}")
     with tempfile.TemporaryDirectory(prefix="tela-install-") as td:
         tmp = Path(td)
-        archive = http_download(asset["browser_download_url"], tmp / want)
-        digest = asset.get("digest", "")
-        if digest.startswith("sha256:"):
+        try:
+            archive = http_download(url, tmp / want)
+        except urllib.error.HTTPError as exc:
+            raise SystemExit(
+                f"could not download {want} for release {tag}: HTTP {exc.code} ({url}). "
+                "Check --version and --cuda (cu134/cu128)."
+            )
+        sums = release_checksums(tag)
+        expected = sums.get(want, "")
+        if expected:
             actual = sha256_of(archive)
-            if actual != digest.split(":", 1)[1]:
-                raise SystemExit(f"SHA256 mismatch for {want}: got {actual}, expected {digest}")
+            if actual != expected:
+                raise SystemExit(f"SHA256 mismatch for {want}: got {actual}, expected {expected}")
             log("sha256 verified")
+        else:
+            log("sha256 checksum not available; archive downloaded")
         log("extracting...")
         with zipfile.ZipFile(archive) as zf:
             zf.extractall(tmp / "extracted")
@@ -160,6 +244,7 @@ def main(argv=None) -> int:
     ap.add_argument("--dest", default=str(DEFAULT_DEST), help="install folder (default: <node>/bin)")
     ap.add_argument("--source", default="", help="copy DLLs from this existing Tela install folder")
     ap.add_argument("--download", action="store_true", help="force downloading the latest GitHub release")
+    ap.add_argument("--version", default="", help="Tela release tag to download (default: latest)")
     ap.add_argument("--cuda", choices=["cu134", "cu128"], default="cu134", help="CUDA build to download")
     ap.add_argument("--force", action="store_true", help="overwrite an existing install")
     args = ap.parse_args(argv)
@@ -177,14 +262,14 @@ def main(argv=None) -> int:
         log(f"copying engine DLLs from {src}")
         copy_dlls(src, dest)
     elif args.download:
-        download_release(args.cuda, dest)
+        download_release(args.cuda, dest, args.version)
     else:
         locals_found = local_install_dirs()
         if locals_found:
             log(f"copying engine DLLs from local install {locals_found[0]}")
             copy_dlls(locals_found[0], dest)
         else:
-            download_release(args.cuda, dest)
+            download_release(args.cuda, dest, args.version)
 
     verify(dest)
     log(f"done. Engine installed to {dest}")
