@@ -185,7 +185,7 @@ Checkpoint + engine optimisation config. Output: `TELA_CONFIG`.
 | `cuda_graph` | combo | `off` | CUDA graph capture (`off` pairs with streamed blocks on small-VRAM cards). |
 | `step_cache` | combo | `off` | Step/block reuse cache: `reuse`, `tea`, `taylor`, `liteca`. `liteca` requires a recent `tela.dll`; older builds reject it. |
 | `vram_budget` | string | *(empty)* | e.g. `3gb`, `8gb`, `3.6` (bare number = GiB); empty = engine default. |
-| `extra_options` | string | *(empty)* | Raw Tela `key=value` options, space separated — e.g. `reuse-blocks=4`, `attn=fp8`, explicit `models=`, or native-CLI windowing (`window-frames=241 window-overlap=24 window-blend=pin`; `window-*` options are ignored by request-mode renders — use `Tela H3 Context Windows`). |
+| `extra_options` | string | *(empty)* | Raw Tela `key=value` options, space separated — e.g. `reuse-blocks=4`, `attn=fp8`, explicit `models=`, or native-CLI windowing (`window-frames=241 window-overlap=24 window-blend=pin`; `window-*` options are ignored by request-mode renders — use `Tela H3 Context Windows`). Raw ControlNet options `controlnet=<file>[:strength[:start[:end]]]`, `control=<media>` (normally supplied by `TelaH3Sampler`). |
 
 `quant_norm` / `attn_gate` / `mlp_gate` / `pdl` are automatic engine
 fusions — no widgets exist for them.
@@ -227,8 +227,36 @@ is external: the sampler selection and the SIGMAS schedule come in as inputs.
 | `audio_shift` | float | 3.0 | Audio-grid flow shift (`shift_audio`); `audio_scale = video_shift / audio_shift`. |
 | `preview` | TELA_PREVIEW (opt.) | — | TAE preview from `Tela H3 Preview`. Unconnected/bypassed = off. |
 | `continue_latent` | LATENT (opt.) | — | Previous AV latent to continue (tail) or prepend (head), like `tela --extend <latent>`. Settings come from `Tela H3 Continue` on the config (defaults without it: tail, 39 frames, at 0, audio on, hard lock). Unconnected = normal generation. |
+| `model_patch` | MODEL_PATCH (opt.) | - | Optional MiniMax H3 Fun ControlNet patch from `ModelPatchLoader`; its source checkpoint is passed to Tela as `controlnet=...`. |
+| `controlnet_strength` | float | 1.0 | ControlNet strength when `model_patch` is connected; `0` = off (patch not loaded). Optional widget so older API prompts stay valid. |
+| `controlnet_start_percent` | float | 0.0 | ControlNet schedule start (`0 <= start <= end <= 1`). Optional widget. |
+| `controlnet_end_percent` | float | 1.0 | ControlNet schedule end. Optional widget. |
+| `control_latent` | LATENT (opt.) | - | H3 control latent `[24, T, H, W]` (LATENT with `samples` tensor or raw tensor); required while ControlNet is active. |
 
 Output: `LATENT` — denoised AV latent (nested video+audio) for `VAEDecode`.
+
+### MiniMax H3 Fun ControlNet
+
+`TelaH3Sampler` supports request-mode MiniMax H3 Fun ControlNet (Tela v0.6.0+;
+latest release recommended). Wire a `ModelPatchLoader` MODEL_PATCH to
+`model_patch`, or set `tela["controlnet"]` / `extra_options
+controlnet=<file>[:strength[:start[:end]]]`. The sampler resolves the patch
+checkpoint, appends `controlnet=...` and a placeholder `control=` option
+(required by Tela option validation; request mode carries the real hint in
+`request.safetensors`), and sends `control_latent` + `control_schedule` in the
+request.
+
+Limits (engine-enforced): H3 video model only; pruned checkpoint matching the
+ControlNet's `adaln_basis`; `dit=int8` or `dit=bf16`; enough VRAM for the
+ControlNet checkpoint; control latent shape must match the target video latent
+`[24, T, H, W]`. `controlnet_strength=0` disables ControlNet without loading the
+patch or requiring `control_latent`. While ControlNet is active, incompatible
+`step-cache*`, `reuse*` and `ref-cache` options (including `extra_options`) are
+ignored with a log note, and engine `window-frames` is rejected; spectral
+tracing, CodecOPSD `:ref` LoRA, `ref-tokens=pcrg`, canvas/mask/facefix, dub and
+SLG remain unsupported by Tela ControlNet and are rejected by the engine.
+`Tela H3 Context Windows` works as pack-side outer windows: each window gets
+its matching slice of `control_latent`.
 
 Windowing comes from `Tela H3 Context Windows` on the config (see the
 shared section above); with no context node the sampler falls back to the

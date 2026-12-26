@@ -27,6 +27,7 @@ Validation points that need a real GPU run to confirm (flagged inline):
 from __future__ import annotations
 
 import logging
+import math
 from typing import Optional
 
 import numpy as np
@@ -467,6 +468,8 @@ def synthesize_request(
     noise_video: Optional[torch.Tensor] = None,  # override target noise (windowed runs share one full-video draw)
     noise_audio: Optional[torch.Tensor] = None,  # override target audio noise
     prefix_noise_aug: float = 0.0,   # 0..0.5 asymmetric prefix noise augmentation for pinned frames
+    control_latent: Optional[torch.Tensor] = None,  # [24, t, h, w] VAE-normalized control hint
+    control_schedule: Optional[tuple] = None,       # (strength, start, end)
 ) -> dict[str, torch.Tensor]:
     """Assemble the full request tensor dict (see request.cpp read()).
 
@@ -496,6 +499,31 @@ def synthesize_request(
     video_t, video_h, video_w = int(video_latent.shape[1]), int(video_latent.shape[2]), int(video_latent.shape[3])
     if video_t <= 0 or video_h % PATCH or video_w % PATCH:
         raise RequestSynthError(f"target latent {video_t}x{video_h}x{video_w} invalid (h/w must be even)")
+
+    control = None
+    schedule = None
+    if control_latent is not None:
+        control = _cpu_float(control_latent)
+        if control.ndim == 5 and int(control.shape[0]) == 1:
+            control = control.squeeze(0)
+        want_shape = (LATENT_CHANNELS, video_t, video_h, video_w)
+        if control.ndim != 4 or tuple(control.shape) != want_shape:
+            raise RequestSynthError(
+                f"control latent must be {list(want_shape)}, got {tuple(control.shape)}")
+        if not bool(torch.isfinite(control).all()):
+            raise RequestSynthError("control latent must be finite")
+        if control_schedule is None:
+            raise RequestSynthError("control_schedule is required with control_latent")
+        try:
+            schedule = tuple(float(x) for x in control_schedule)
+        except (TypeError, ValueError):
+            raise RequestSynthError("control_schedule must be (strength, start, end)")
+        if len(schedule) != 3 or not all(math.isfinite(x) for x in schedule):
+            raise RequestSynthError("control_schedule must be 3 finite numbers (strength, start, end)")
+        strength, start, end = schedule
+        if strength < 0.0 or not (0.0 <= start <= end <= 1.0):
+            raise RequestSynthError(
+                "control_schedule invalid: strength must be >= 0 and 0 <= start <= end <= 1")
 
     if audio_latent is not None:
         audio_latent = _cpu_float(audio_latent)
@@ -607,6 +635,9 @@ def synthesize_request(
     }
     if prefix_noise_aug > 0.0:
         tensors["prefix_noise_aug"] = torch.tensor(prefix_noise_aug, dtype=torch.float32)
+    if control is not None:
+        tensors["control_latent"] = control.contiguous()
+        tensors["control_schedule"] = torch.tensor(schedule, dtype=torch.float32)
     return tensors
 
 

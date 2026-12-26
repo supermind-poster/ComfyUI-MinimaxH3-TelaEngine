@@ -1349,6 +1349,80 @@ class TelaH3LoadLoraStack(io.ComfyNode):
 # --------------------------------------------------------------------------- #
 # 3) Tela H3 Sampler — conditioning + latent -> Tela DiT -> latent
 # --------------------------------------------------------------------------- #
+_CONTROL_PLACEHOLDER = None
+
+
+def _control_placeholder_path():
+    """A tiny valid image file for the engine's required --control option.
+
+    Tela's request mode carries the real encoded control latent in
+    request.safetensors (control_latent/control_schedule), but the engine's
+    option validation still requires a non-empty --control <image|video>
+    value whenever --controlnet is set. The media itself is never decoded
+    when inputs.request is supplied; a cached 32x32 black PNG satisfies the
+    option check without touching the real control video.
+    """
+    global _CONTROL_PLACEHOLDER
+    if _CONTROL_PLACEHOLDER and os.path.isfile(_CONTROL_PLACEHOLDER):
+        return _CONTROL_PLACEHOLDER
+    import tempfile
+    path = os.path.join(tempfile.gettempdir(), "tela_control_placeholder.png")
+    try:
+        if not os.path.isfile(path):
+            from PIL import Image
+            Image.new("RGB", (32, 32), (0, 0, 0)).save(path)
+    except Exception:
+        # Last resort: the request path never decodes control media; only the
+        # option must be non-empty.
+        path = os.path.join(tempfile.gettempdir(), "tela_control_placeholder")
+    _CONTROL_PLACEHOLDER = path
+    return path
+
+
+def _split_controlnet_spec(spec):
+    """Split a Tela controlnet option value into (path, (strength, start, end))."""
+    text = str(spec or "").strip()
+    if not text or text.lower() in ("off", "none"):
+        return None
+    sep = max(text.rfind("/"), text.rfind("\\"))
+    start = sep + 1 if sep >= 0 else 0
+    parts = text[start:].split(":")
+    if not parts or not parts[0]:
+        raise TelaError(f"invalid controlnet spec {spec!r}")
+    path = text[:start] + parts[0]
+    if len(parts) > 4:
+        raise TelaError(f"invalid controlnet spec {spec!r}; wanted file[:strength[:start[:end]]]")
+    vals = [1.0, 0.0, 1.0]
+    for i, tok in enumerate(parts[1:4]):
+        if tok.strip():
+            try:
+                vals[i] = float(tok)
+            except ValueError as exc:
+                raise TelaError(f"invalid controlnet number {tok!r} in {spec!r}") from exc
+    return path, tuple(vals)
+
+
+def _tela_opt_key(option):
+    return str(option or "").split("=", 1)[0].strip().lower().replace("_", "-")
+
+
+def _tela_opt_last(options, key):
+    """Value of the last option with normalized key, or None when absent."""
+    val = None
+    for o in options:
+        k, sep, v = str(o).partition("=")
+        if k.strip().lower().replace("_", "-") == key:
+            val = v.strip() if sep else ""
+    return val
+
+
+def _tela_drop_opts(options, keys):
+    kept, dropped = [], []
+    for o in options:
+        (dropped if _tela_opt_key(o) in keys else kept).append(o)
+    return kept, dropped
+
+
 def _synthesize_request(common, video_latent, audio_latent, noise_video=None, noise_audio=None):
     try:
         return synthesize_request(
@@ -1360,6 +1434,8 @@ def _synthesize_request(common, video_latent, audio_latent, noise_video=None, no
             mask_video=common.get("mask_video"), mask_audio=common.get("mask_audio"),
             noise_video=noise_video, noise_audio=noise_audio,
             prefix_noise_aug=common.get("prefix_noise_aug", 0.0),
+            control_latent=common.get("control_latent"),
+            control_schedule=common.get("control_schedule"),
         )
     except RequestSynthError as exc:
         raise TelaError(f"cannot synthesize Tela request: {exc}") from exc
@@ -1737,6 +1813,94 @@ class TelaH3ContextWindows(io.ComfyNode):
         return io.NodeOutput(cfg)
 
 
+def _tela_model_patch_path(model_patch):
+    """Best-effort source .safetensors path for a ModelPatchLoader MODEL_PATCH."""
+    import json
+    import os
+    if model_patch is None:
+        return None
+    m = getattr(model_patch, "model", model_patch)
+    for obj in (model_patch, m):
+        for attr in ("path", "model_path", "source_path", "filepath", "filename"):
+            try:
+                v = getattr(obj, attr, None)
+            except Exception:
+                v = None
+            if isinstance(v, (str, os.PathLike)):
+                p = str(v)
+                if p and os.path.isfile(p):
+                    return os.path.abspath(p)
+    try:
+        probes = []
+        if hasattr(m, "parameters"):
+            probes.extend(list(m.parameters())[:16])
+        if hasattr(m, "buffers"):
+            probes.extend(list(m.buffers())[:16])
+        for t in probes:
+            st = getattr(t, "untyped_storage", None)
+            if st is None:
+                continue
+            p = getattr(st(), "_comfy_source_path", None)
+            if p and os.path.isfile(p):
+                return os.path.abspath(p)
+    except Exception:
+        pass
+    try:
+        if type(m).__name__ != "MiniMaxH3FunControl":
+            return None
+        import folder_paths
+        layers = getattr(m, "injection_layers", None)
+        layers = [int(x) for x in layers] if layers is not None else None
+        post_norm = bool(getattr(m, "inpaint_post_norm", False))
+        use_curves = getattr(m, "use_adaln_curves", None)
+        roots = []
+        try:
+            roots = list(folder_paths.get_folder_paths("model_patches"))
+        except Exception:
+            roots = []
+        found = []
+        for root in roots:
+            if not root or not os.path.isdir(root):
+                continue
+            for dirpath, _dirs, files in os.walk(root):
+                for name in files:
+                    if not name.lower().endswith((".safetensors", ".sft")):
+                        continue
+                    p = os.path.abspath(os.path.join(dirpath, name))
+                    try:
+                        import struct
+                        with open(p, "rb") as f:
+                            n = struct.unpack("<Q", f.read(8))[0]
+                            if n <= 0 or n > 128 * 1024 * 1024:
+                                continue
+                            hdr = json.loads(f.read(n).decode("utf-8"))
+                    except Exception:
+                        continue
+                    if not isinstance(hdr, dict):
+                        continue
+                    if "control_blocks.0.after_proj.weight" not in hdr:
+                        continue
+                    meta = hdr.get("__metadata__") or {}
+                    if layers is not None and "control_blocks_places" in meta:
+                        try:
+                            if [int(x) for x in json.loads(meta["control_blocks_places"])] != layers:
+                                continue
+                        except Exception:
+                            continue
+                    if bool(meta.get("inpaint_masked_pixel_mode") == "post_norm") != post_norm:
+                        continue
+                    if use_curves is not None:
+                        if bool(meta.get("minimax_h3_fun_controlnet") == "adaln_basis") != bool(use_curves):
+                            continue
+                    found.append(p)
+        found = sorted(set(found))
+        if len(found) == 1:
+            return found[0]
+    except Exception:
+        pass
+    return None
+
+
 class TelaH3Sampler(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -1767,7 +1931,17 @@ class TelaH3Sampler(io.ComfyNode):
                 io.Custom(TELA_PREVIEW_TYPE).Input("preview", optional=True,
                     tooltip="Optional TAE preview from the Tela H3 Preview node (unconnected/bypassed = off). Each step's frames play as a live 128px animation in the progress preview."),
                 io.Latent.Input("continue_latent", optional=True,
-                    tooltip="Optional previous AV latent to continue (tail) or prepend (head), like tela --extend <latent>. Configure side/frames/audio with Tela H3 Continue; without it: tail, 39 frames, audio on, hard lock. Unconnected = normal generation."),
+                    tooltip="Optional previous AV latent to continue (tail) or prepend (head), like tela --extend <latent>. Configure side/frames/audio with Tela H3 Continue; without it: tail, 39 frames, audio on, hard lock. Unconventional shapes are clamped or refused at run time."),
+                io.Custom("MODEL_PATCH").Input("model_patch", optional=True,
+                    tooltip="Optional MiniMax H3 Fun ControlNet MODEL_PATCH from ModelPatchLoader. TelaH3Sampler resolves its checkpoint path and passes controlnet=... to the engine; strength/start/end come from the ControlNet inputs."),
+                io.Float.Input("controlnet_strength", default=1.0, min=0.0, max=10.0, step=0.01, optional=True,
+                    tooltip="ControlNet strength (0 = off) when model_patch is connected."),
+                io.Float.Input("controlnet_start_percent", default=0.0, min=0.0, max=1.0, step=0.001, optional=True,
+                    tooltip="ControlNet schedule start (0 = beginning) when model_patch is connected."),
+                io.Float.Input("controlnet_end_percent", default=1.0, min=0.0, max=1.0, step=0.001, optional=True,
+                    tooltip="ControlNet schedule end (1 = full schedule) when model_patch is connected."),
+                io.Latent.Input("control_latent", optional=True,
+                    tooltip="Optional H3 control latent (24,T,H,W) wrapped as LATENT for MiniMax H3 Fun ControlNet."),
             ],
             outputs=[io.Latent.Output()],
         )
@@ -1785,6 +1959,11 @@ class TelaH3Sampler(io.ComfyNode):
         audio_shift: float = 3.0,
         preview: str = None,
         continue_latent=None,
+        control_latent=None,
+        model_patch=None,
+        controlnet_strength: float = 1.0,
+        controlnet_start_percent: float = 0.0,
+        controlnet_end_percent: float = 1.0,
     ) -> io.NodeOutput:
         if not isinstance(tela, dict) or "options" not in tela:
             raise TelaError("TelaH3Sampler expects a tela config from Tela H3 Load Diffusion / LoRA Stack.")
@@ -1862,6 +2041,133 @@ class TelaH3Sampler(io.ComfyNode):
 
         steps_eff = int(sigma_tensor.shape[0]) - 1
         options = _options_from_config(tela, steps_eff)
+        # Optional MiniMax H3 Fun ControlNet: engine option (loads the
+        # checkpoint) + per-request control_latent/control_schedule tensors.
+        # A MODEL_PATCH from ModelPatchLoader may be wired directly to the
+        # sampler; resolve its checkpoint path and enable ControlNet from it.
+        ctl_cfg = tela.get("controlnet") if isinstance(tela, dict) else None
+        control_disabled = False
+        if model_patch is not None:
+            try:
+                _st = float(controlnet_strength)
+                _sa = float(controlnet_start_percent)
+                _se = float(controlnet_end_percent)
+            except (TypeError, ValueError) as exc:
+                raise TelaError("TelaH3Sampler: invalid ControlNet strength/schedule inputs") from exc
+            if not (math.isfinite(_st) and math.isfinite(_sa) and math.isfinite(_se)):
+                raise TelaError("TelaH3Sampler: ControlNet strength/schedule inputs must be finite")
+            if _st < 0.0:
+                raise TelaError("TelaH3Sampler: controlnet_strength must be 0 or positive")
+            if _sa < 0.0 or _se > 1.0 or _sa > _se:
+                raise TelaError(
+                    f"TelaH3Sampler: invalid ControlNet schedule ({_sa:g}..{_se:g}); "
+                    "need 0 <= start <= end <= 1")
+            if _st == 0.0:
+                # 0 = off: don't load the patch; override any controlnet from
+                # the tela config / extra_options.
+                control_disabled = True
+                ctl_cfg = None
+            else:
+                patch_path = _tela_model_patch_path(model_patch)
+                if not patch_path:
+                    raise TelaError(
+                        "TelaH3Sampler: cannot resolve the ModelPatch source path from "
+                        "model_patch; load the MiniMax H3 Fun ControlNet patch with ModelPatchLoader.")
+                ctl_cfg = {
+                    "path": patch_path,
+                    "strength": _st,
+                    "start_percent": _sa,
+                    "end_percent": _se,
+                }
+        if not control_disabled and isinstance(ctl_cfg, dict):
+            ctl_path = str(ctl_cfg.get("path") or "").strip()
+            if ctl_path:
+                try:
+                    ctl_strength = float(ctl_cfg.get("strength", 1.0))
+                    ctl_start = float(ctl_cfg.get("start_percent", ctl_cfg.get("start", 0.0)))
+                    ctl_end = float(ctl_cfg.get("end_percent", ctl_cfg.get("end", 1.0)))
+                except (TypeError, ValueError) as exc:
+                    raise TelaError("TelaH3Sampler: invalid controlnet settings") from exc
+                if not (math.isfinite(ctl_strength) and math.isfinite(ctl_start) and math.isfinite(ctl_end)):
+                    raise TelaError("TelaH3Sampler: controlnet strength/schedule must be finite")
+                if ctl_strength < 0.0 or ctl_start < 0.0 or ctl_end > 1.0 or ctl_start > ctl_end:
+                    raise TelaError(
+                        "TelaH3Sampler: invalid controlnet settings; need strength >= 0 and 0 <= start <= end <= 1")
+                if ctl_strength == 0.0:
+                    control_disabled = True
+                else:
+                    options.append(
+                        f"controlnet={ctl_path}:{ctl_strength:g}:{ctl_start:g}:{ctl_end:g}")
+        elif not control_disabled and isinstance(ctl_cfg, str) and ctl_cfg.strip():
+            options.append(f"controlnet={ctl_cfg.strip()}")
+
+        control_spec = _tela_opt_last(options, "controlnet")
+        parsed_control = None
+        if control_spec is not None and control_spec.strip().lower() not in ("off", "none", ""):
+            parsed_control = _split_controlnet_spec(control_spec)
+            if parsed_control is not None:
+                strength_c, start_c, end_c = parsed_control[1]
+                if not (math.isfinite(strength_c) and math.isfinite(start_c) and math.isfinite(end_c)):
+                    raise TelaError("TelaH3Sampler: controlnet values must be finite")
+                if strength_c < 0.0 or start_c < 0.0 or end_c > 1.0 or start_c > end_c:
+                    raise TelaError(
+                        "TelaH3Sampler: invalid controlnet schedule; need strength >= 0 and 0 <= start <= end <= 1")
+                if strength_c == 0.0:
+                    control_disabled = True
+        if control_disabled:
+            options, _ = _tela_drop_opts(options, {"controlnet", "control"})
+            parsed_control = None
+        control_latent_norm = None
+        control_schedule = None
+        if parsed_control is not None:
+            # Tela's ControlNet path cannot use step caches, block reuse or
+            # ref-cache; drop those options (from widgets or extra_options) so a
+            # workflow reused for ControlNet does not fail engine configure.
+            cache_keys = {
+                "step-cache", "step-cache-thresh", "step-cache-alpha",
+                "reuse", "reuse-blocks", "reuse-schedule", "reuse-anchor",
+                "ref-cache",
+            }
+            options, dropped_cache = _tela_drop_opts(options, cache_keys)
+            if dropped_cache:
+                _say("tela ControlNet: ignoring " + ", ".join(dropped_cache)
+                     + " (ControlNet requires step-cache/reuse/ref-cache off)")
+            control_path = _tela_opt_last(options, "control")
+            if not control_path or control_path.lower() in ("off", "none"):
+                options.append(f"control={_control_placeholder_path()}")
+            wf = _tela_opt_last(options, "window-frames")
+            if wf not in (None, "", "0", "off", "none", "false"):
+                raise TelaError(
+                    "Tela ControlNet is not supported with Tela context windows "
+                    "(window-frames); render single-pass without window-frames.")
+            if control_latent is None:
+                raise TelaError(
+                    "TelaH3Sampler: a controlnet option is configured but no "
+                    "control_latent was provided.")
+            ctl = control_latent
+            if isinstance(ctl, dict):
+                ctl = ctl.get("samples", ctl)
+                if isinstance(ctl, dict):
+                    ctl = ctl.get("samples", ctl)
+            if hasattr(ctl, "tensors"):
+                tensors = getattr(ctl, "tensors", None)
+                if tensors is not None and len(tensors) >= 1:
+                    ctl = tensors[0]
+            if not torch.is_tensor(ctl):
+                raise TelaError("TelaH3Sampler: control_latent must be a torch.Tensor or LATENT with samples tensor.")
+            if ctl.ndim == 5 and int(ctl.shape[0]) == 1:
+                ctl = ctl[0]
+            want = (24, video_t, video_h, video_w)
+            if ctl.ndim != 4 or tuple(int(x) for x in ctl.shape) != want:
+                raise TelaError(
+                    f"TelaH3Sampler: control_latent shape {tuple(ctl.shape)} does not "
+                    f"match target {want}.")
+            control_latent_norm = ctl.detach().to(device="cpu", dtype=torch.float32).contiguous()
+            control_schedule = parsed_control[1]
+        elif control_latent is not None and not control_disabled:
+            raise TelaError(
+                "TelaH3Sampler: control_latent was provided but no controlnet file is "
+                "configured (set tela['controlnet'] or extra_options controlnet=...).")
 
         # Context windows.
         outer_windows = outer_owners = None
@@ -1966,6 +2272,8 @@ class TelaH3Sampler(io.ComfyNode):
             "sigma_tensor": sigma_tensor, "sampler_name": sampler_name, "seed": seed,
             "video_shift": float(video_shift), "audio_shift": float(audio_shift),
             "mask_video": mask_video, "mask_audio": mask_audio,
+            "control_latent": control_latent_norm,
+            "control_schedule": control_schedule,
             "prefix_noise_aug": float(ctx.get("prefix_noise_aug", 0.0) or 0.0) if (ctx_mode == "comfy" and ctx is not None) else 0.0,
         }
         width = video_w * SPATIAL_DOWNSCALE
@@ -1980,7 +2288,50 @@ class TelaH3Sampler(io.ComfyNode):
             # small cards (ComfyUI reloads what it needs afterwards, e.g. the VAE for decode).
             try:
                 import comfy.model_management
-                comfy.model_management.unload_all_models()
+                if parsed_control is None:
+                    comfy.model_management.unload_all_models()
+                else:
+                    import gc
+                    import torch as _torch
+                    try:
+                        comfy.model_management.cleanup_models_gc()
+                    except Exception:
+                        pass
+                    try:
+                        comfy.model_management.unload_all_models()
+                    except Exception:
+                        pass
+                    gc.collect()
+                    # Release PyTorch's cached GPU blocks / workspaces (e.g. from
+                    # the H3 VAE ControlNet encode in the timeline) before the
+                    # Tela engine's VRAM preflight; otherwise free VRAM can be
+                    # misreported as too small for the ControlNet checkpoint.
+                    try:
+                        comfy.model_management.soft_empty_cache()
+                    except Exception:
+                        pass
+                    if _torch.cuda.is_available():
+                        try:
+                            _torch.cuda.synchronize()
+                            _torch.cuda.empty_cache()
+                            _torch.cuda.ipc_collect()
+                        except Exception:
+                            pass
+                        try:
+                            _torch._C._cuda_clearCublasWorkspaces()
+                        except Exception:
+                            pass
+                        try:
+                            free_b, total_b = _torch.cuda.mem_get_info()
+                            alloc_b = _torch.cuda.memory_allocated()
+                            res_b = _torch.cuda.memory_reserved()
+                            _say(
+                                f"tela ControlNet preflight: cuda free={free_b / (1024 ** 3):.2f} GiB "
+                                f"/ total={total_b / (1024 ** 3):.2f} GiB "
+                                f"torch alloc={alloc_b / (1024 ** 3):.2f} GiB "
+                                f"reserved={res_b / (1024 ** 3):.2f} GiB")
+                        except Exception:
+                            pass
             except Exception:
                 pass
             engine = get_engine(options)
@@ -2043,18 +2394,21 @@ class TelaH3Sampler(io.ComfyNode):
                    if total_a > 0 else None)
         mv_full = common.get("mask_video")
         ma_full = common.get("mask_audio")
+        ctl_full = common.get("control_latent")
         results = []
         for idx, (s, l) in enumerate(wins):
             owner = int(owners[idx]) if owners is not None and idx < len(owners) else 0
             owner = max(0, min(owner, len(win_cond_parts) - 1))
             cp = win_cond_parts[owner]
-            cw = cls._window_common(common, cp) if cp is not None else common
+            cw = dict(cls._window_common(common, cp) if cp is not None else common)
             if engine_audio:
                 a0, a1 = engine_window_audio_bounds(s, l, video_t, total_a, idx, len(wins))
             else:
                 a0, a1 = audio_slice_bounds(s, l, video_t, total_a)
             cw["keyframes"] = cls._window_keyframes(
                 cw.get("keyframes") or [], s, l, video_t, a0, a1, total_a)
+            if ctl_full is not None:
+                cw["control_latent"] = ctl_full[:, s:s + l]
             v_slice = video_latent[:, s:s + l]
             a_slice = audio_latent[:, :, a0:a1] if (audio_latent is not None and a1 > a0) else None
             mv = mv_full[:, s:s + l] if mv_full is not None else None
@@ -2358,8 +2712,9 @@ class TelaH3Sampler(io.ComfyNode):
         covered_a = torch.zeros(total_a, dtype=torch.uint8)
         mv_full = common.get("mask_video")
         ma_full = common.get("mask_audio")
+        ctl_full = common.get("control_latent")
         for idx, (s, l) in enumerate(wins):
-            cw = common
+            cw = dict(common)
             if joint_table and joint_table.get("conds"):
                 conds = joint_table["conds"]
                 if window_owners is not None and idx < len(window_owners):
@@ -2370,6 +2725,8 @@ class TelaH3Sampler(io.ComfyNode):
                 if not 0 <= owner < len(conds):
                     owner = 0
                 cw = cls._window_common(common, conds[owner])
+            if ctl_full is not None:
+                cw["control_latent"] = ctl_full[:, s:s + l]
             v_slice = video_latent[:, s:s + l]
             a0, a1 = audio_slice_bounds(s, l, video_t, total_a)
             a_slice = audio_latent[:, :, a0:a1] if a1 > a0 else None
