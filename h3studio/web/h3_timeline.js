@@ -906,6 +906,12 @@ textarea.h3tl-input { height:auto; padding:7px 9px; line-height:1.45; resize:ver
 .h3tl-node-badge { padding:2px 7px; border-radius:999px; font:700 10px "Segoe UI",sans-serif; letter-spacing:.02em; background:#2a2f38; color:#f6c177; border:1px solid #6b5637; white-space:nowrap; flex:0 0 auto; }
 .h3tl-node-time { margin-left:auto; color:#cbd5e1; font:600 11px ui-monospace,Consolas,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .h3tl-node-stage { position:relative; width:100%; aspect-ratio:16/9; max-height:150px; background:#000; border:1px solid #223042; border-radius:8px; overflow:hidden; display:flex; align-items:center; justify-content:center; }
+.h3tl-node-prev-card { display:none; flex-direction:column; gap:5px; padding:0; background:transparent; box-sizing:border-box; min-width:0; }
+.h3tl-node-prev-card .h3tl-node-badge { align-self:flex-start; }
+.h3tl-node-prev-prompt { display:block; width:100%; max-height:calc(5 * 1.35em + 12px); overflow-y:auto; overflow-x:hidden; box-sizing:border-box; white-space:pre-wrap; word-break:break-word; color:#f2f5fa; font:11px/1.35 "Segoe UI",sans-serif; text-shadow:0 1px 2px #000; background:rgba(8,12,18,.76); border:1px solid rgba(148,163,184,.32); border-radius:6px; padding:4px 6px; pointer-events:auto; overscroll-behavior:contain; backdrop-filter:blur(3px); scrollbar-width:thin; scrollbar-color:#6b7f96 rgba(15,23,34,.55); }
+.h3tl-node-prev-prompt::-webkit-scrollbar, .h3ed-prev-prompt::-webkit-scrollbar { width:7px; }
+.h3tl-node-prev-prompt::-webkit-scrollbar-track, .h3ed-prev-prompt::-webkit-scrollbar-track { background:rgba(15,23,34,.4); border-radius:999px; }
+.h3tl-node-prev-prompt::-webkit-scrollbar-thumb, .h3ed-prev-prompt::-webkit-scrollbar-thumb { background:#5b7188; border-radius:999px; }
 .h3tl-node-timeline { background:#0b1118; border:1px solid #223042; border-radius:7px; padding:4px 5px; display:flex; flex-direction:column; gap:3px; box-sizing:border-box; }
 .h3tl-node-timeline-head { display:flex; align-items:center; gap:5px; min-width:0; }
 .h3tl-node-timeline-title { color:#8fb8e8; font:700 9px "Segoe UI",sans-serif; letter-spacing:.05em; text-transform:uppercase; white-space:nowrap; }
@@ -935,6 +941,11 @@ textarea.h3tl-input { height:auto; padding:7px 9px; line-height:1.45; resize:ver
 .h3ed-preview-body { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
 .h3ed-monitor { flex:1; min-height:0; display:flex; align-items:stretch; justify-content:center; background:#05070a; border:1px solid #1c2632; border-radius:10px; padding:6px; overflow:hidden; box-sizing:border-box; }
 .h3ed-stage { position:relative; flex:1; min-width:0; min-height:0; background:#000; border-radius:6px; overflow:hidden; display:flex; align-items:center; justify-content:center; }
+.h3ed-prev-card { position:absolute; inset:0; display:none; flex-direction:column; justify-content:flex-end; align-items:stretch; gap:6px; padding:10px 12px; background:transparent; box-sizing:border-box; overflow:hidden; pointer-events:none; }
+.h3ed-prev-head { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
+.h3ed-prev-head .h3tl-node-badge { flex:0 0 auto; }
+.h3ed-prev-toggle { pointer-events:auto; flex:0 0 auto; height:22px; padding:1px 8px; font-size:10px; }
+.h3ed-prev-prompt { display:block; width:100%; max-height:calc(5 * 1.4em + 16px); overflow-y:auto; overflow-x:hidden; box-sizing:border-box; white-space:pre-wrap; word-break:break-word; color:#f2f5fa; font:13px/1.4 "Segoe UI",sans-serif; text-shadow:0 1px 2px #000; background:rgba(8,12,18,.78); border:1px solid rgba(148,163,184,.32); border-radius:8px; padding:6px 9px; pointer-events:auto; overscroll-behavior:contain; backdrop-filter:blur(4px); scrollbar-width:thin; scrollbar-color:#6b7f96 rgba(15,23,34,.55); }
 .h3ed-transport { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:6px 8px; background:#101720; border:1px solid #233042; border-radius:8px; box-sizing:border-box; }
 .h3ed-timecode { font:600 12px ui-monospace,Consolas,monospace; color:#e2e8f0; white-space:nowrap; padding:0 2px; min-width:112px; text-align:center; }
 .h3ed-seek { flex:1 1 180px; min-width:120px; accent-color:#3b82f6; height:4px; }
@@ -1050,6 +1061,7 @@ function buildTimeline(node) {
     let previewVideoLastTry = 0;
     let previewIcvLastTry = 0;
     let previewMode = "single";
+    let editorPromptCollapsed = false;
     let splitPct = 50;
     let editorOpen = false;
     let splitDragging = false;
@@ -1079,11 +1091,11 @@ function buildTimeline(node) {
     const nodePrevIcvVideo = mkEl("video", "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:none;");
     nodePrevIcvVideo.playsInline = true; nodePrevIcvVideo.muted = true; nodePrevIcvVideo.loop = true; nodePrevIcvVideo.preload = "auto";
     const nodePrevIcvImg = mkEl("img", "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;display:none;");
-    const nodePrevCard = mkEl("div", "position:absolute;inset:0;display:none;flex-direction:column;justify-content:flex-end;gap:5px;padding:10px 12px;background:linear-gradient(180deg,rgba(6,9,14,0.06),rgba(6,9,14,0.88));box-sizing:border-box;overflow:hidden;pointer-events:none;");
+    const nodePrevCard = mkEl("div"); nodePrevCard.className = "h3tl-node-prev-card";
     const nodePrevCardBadge = mkEl("div", "", "NOT GENERATED"); nodePrevCardBadge.className = "h3tl-node-badge";
-    const nodePrevPrompt = mkEl("div", "color:#f2f5fa;font:11px/1.4 'Segoe UI',sans-serif;max-height:76px;overflow:hidden;white-space:pre-wrap;text-shadow:0 1px 2px #000;", "");
+    const nodePrevPrompt = mkEl("div"); nodePrevPrompt.className = "h3tl-node-prev-prompt";
     nodePrevCard.append(nodePrevCardBadge, nodePrevPrompt);
-    nodeStage.append(nodePrevIcvVideo, nodePrevIcvImg, nodePrevVideo, nodePrevCard);
+    nodeStage.append(nodePrevIcvVideo, nodePrevIcvImg, nodePrevVideo);
     const nodeFoot = mkEl("div"); nodeFoot.className = "h3tl-node-foot";
     const btnNodePlay = mkBtn("Play", "Play/Pause compact preview");
     const btnNodeStop = mkBtn("Stop", "Stop preview and return playhead to 0");
@@ -1101,7 +1113,7 @@ function buildTimeline(node) {
     nodeTimelineWrap.append(nodeTimelineHead, nodeTimelineCanvas);
 
     nodeFoot.append(nodeHint);
-    nodeCard.append(nodeHead, nodeTimelineWrap, nodeStage, nodeFoot);    nodeCard.addEventListener("pointerdown", (e) => e.stopPropagation());
+    nodeCard.append(nodeHead, nodeTimelineWrap, nodeStage, nodePrevCard, nodeFoot);    nodeCard.addEventListener("pointerdown", (e) => e.stopPropagation());
     nodeCard.addEventListener("wheel", (e) => e.stopPropagation());
 
     // Timeline toolbar (grouped like a real NLE)
@@ -1212,11 +1224,27 @@ function buildTimeline(node) {
     const prevSplitLabelL = mkEl("div", "", "BEFORE \u2014 IC VIDEO"); prevSplitLabelL.className = "h3ed-split-label left";
     const prevSplitLabelR = mkEl("div", "", "AFTER \u2014 GENERATED"); prevSplitLabelR.className = "h3ed-split-label right";
     const prevSplitDivider = mkEl("div"); prevSplitDivider.className = "h3ed-split-divider";
-    const prevCard = mkEl("div", "position:absolute;inset:0;display:none;flex-direction:column;justify-content:flex-end;gap:6px;padding:12px 14px;background:linear-gradient(180deg,rgba(6,9,14,0.12),rgba(6,9,14,0.86));box-sizing:border-box;overflow:hidden;pointer-events:none;");
+    const prevCard = mkEl("div"); prevCard.className = "h3ed-prev-card";
+    const prevCardHead = mkEl("div"); prevCardHead.className = "h3ed-prev-head";
     const prevCardBadge = mkEl("div", "", "NOT GENERATED ? preview"); prevCardBadge.className = "h3tl-node-badge";
-    const prevPromptText = mkEl("div", "color:#f2f5fa;font:13px/1.4 'Segoe UI',sans-serif;max-height:120px;overflow:hidden;white-space:pre-wrap;text-shadow:0 1px 2px #000;");
+    const btnPromptToggle = mkBtn("Hide prompt", "Collapse prompt text");
+    btnPromptToggle.classList.add("h3ed-prev-toggle");
+    prevCardHead.append(prevCardBadge, btnPromptToggle);
+    const prevPromptText = mkEl("div"); prevPromptText.className = "h3ed-prev-prompt";
     const prevRefs = mkEl("div", "display:flex;gap:4px;align-items:center;flex-wrap:wrap;");
-    prevCard.append(prevCardBadge, prevPromptText, prevRefs);
+    prevCard.append(prevCardHead, prevPromptText, prevRefs);
+    const applyEditorPromptCollapsed = () => {
+        prevPromptText.style.display = editorPromptCollapsed ? "none" : "block";
+        btnPromptToggle.textContent = editorPromptCollapsed ? "Show prompt" : "Hide prompt";
+        btnPromptToggle.title = editorPromptCollapsed ? "Expand prompt text" : "Collapse prompt text";
+        btnPromptToggle.classList.toggle("active", editorPromptCollapsed);
+    };
+    btnPromptToggle.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        editorPromptCollapsed = !editorPromptCollapsed;
+        applyEditorPromptCollapsed();
+    });
+    applyEditorPromptCollapsed();
     previewStage.append(prevIcvVideo, prevIcvImg, prevVideo, prevCard, prevSplitDivider, prevSplitLabelL, prevSplitLabelR);
     monitor.append(previewStage);
     const previewHint = mkLabel("Generated takes play from decoded MP4s; other parts show a placeholder with prompt + refs while IC Video/IC Audio play underneath.", "color:#6f7c8e;font-size:10px;white-space:normal;");
@@ -5374,6 +5402,7 @@ function buildTimeline(node) {
         try { prevVideo.load?.(); } catch (e) { /* ignore */ }
     }
     function buildPreviewCard(clip) {
+        prevPromptText.scrollTop = 0;
         if (!clip) {
             prevCardBadge.textContent = "NO PROMPT CLIP — preview";
             prevPromptText.textContent = "Add a prompt clip or move the playhead inside the prompt track.";
@@ -5613,7 +5642,7 @@ function buildTimeline(node) {
             el.style.left = ""; el.style.right = ""; el.style.width = ""; el.style.height = "";
             el.style.top = ""; el.style.bottom = "";
         };
-        for (const el of [nodePrevVideo, nodePrevIcvVideo, nodePrevIcvImg, nodePrevCard]) reset(el);
+        for (const el of [nodePrevVideo, nodePrevIcvVideo, nodePrevIcvImg]) reset(el);
         const split = previewMode === "split";
         const half = (el, rightSide) => {
             el.style.left = rightSide ? "50%" : "0"; el.style.right = "auto";
@@ -5669,10 +5698,13 @@ function buildTimeline(node) {
             nodePrevCard.style.display = "none";
         } else {
             if (nodePrevTakeKey) { nodePrevTakeKey = ""; try { nodePrevVideo.pause(); nodePrevVideo.removeAttribute("src"); nodePrevVideo.load?.(); } catch (e) { /* ignore */ } }
-            half(nodePrevCard, split);
             nodePrevCard.style.display = "flex";
             nodePrevCardBadge.textContent = "NOT GENERATED";
-            nodePrevPrompt.textContent = clip ? (String(clip.prompt || "").trim() || "(empty prompt)") : "No prompt clip";
+            const promptText = clip ? (String(clip.prompt || "").trim() || "(empty prompt)") : "No prompt clip";
+            if (nodePrevPrompt.textContent !== promptText) {
+                nodePrevPrompt.textContent = promptText;
+                nodePrevPrompt.scrollTop = 0;
+            }
         }
     }
     function drawNodeTimeline() {
