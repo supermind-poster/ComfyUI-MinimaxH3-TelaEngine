@@ -1,0 +1,1060 @@
+{
+  "last_node_id": 13,
+  "last_link_id": 34,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "pos": [
+        210,
+        120
+      ],
+      "size": [
+        340,
+        120
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "unet_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "unet_name"
+          }
+        },
+        {
+          "name": "weight_dtype",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "weight_dtype"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            21,
+            32
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "video\\Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors",
+        "default"
+      ],
+      "widgets_values_named": {
+        "unet_name": "video\\Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [
+        600,
+        130
+      ],
+      "size": [
+        340,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "type",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "type"
+          }
+        },
+        {
+          "name": "device",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "device"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            22,
+            28
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "minimax",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [
+        220,
+        270
+      ],
+      "size": [
+        360,
+        70
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            23,
+            29
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_video_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        220,
+        360
+      ],
+      "size": [
+        360,
+        70
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            24,
+            30
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_audio_vae_fp32.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    {
+      "id": 5,
+      "type": "H3StudioTimeline",
+      "pos": [
+        1010,
+        140
+      ],
+      "size": [
+        560,
+        580
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "timeline_data",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "timeline_data"
+          }
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "project_name",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "project_name"
+          }
+        },
+        {
+          "name": "overlap_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "overlap_frames"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "links": [
+            27,
+            35
+          ]
+        },
+        {
+          "name": "plan_json",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioTimeline"
+      },
+      "widgets_values": [
+        "{\"version\":1,\"fps\":24,\"duration_frames\":362,\"global_prompt\":\"Photorealistic cinematic repaint for MiniMax H3 Ref2VA: use <Video 1> as the authoritative motion, blocking, timing, camera and performance guide. Preserve the source action, camera moves, character positions, gestures and lip articulation frame-for-frame while restyling the previs into a modern Hollywood sci-fi blockbuster with photorealistic materials, lighting, sets, wardrobe and VFX. <Audio 1> is the dialogue and location-sound reference; Each clip prompt below defines the exact subjects, objects, actions, spoken Russian dialogue, soundscape and non-diegetic score for that shot.\",\"audio_mode\":\"resample\",\"scene\":\"\",\"speakers\":[],\"refs\":[],\"ic_video\":[{\"id\":\"icv1\",\"label\":\"IC Video\",\"kind\":\"video\",\"source\":\"pterosaur_attack_1080p.mp4\",\"start\":0,\"end\":360,\"source_in\":0,\"max_short\":384}],\"ic_audio_tracks\":[{\"id\":\"atduqt5udy\",\"name\":\"Audio 1\",\"clips\":[]}],\"prompts\":[{\"id\":\"prm63q3xdu\",\"label\":\"Prompt 1\",\"start\":0,\"end\":362,\"join\":\"cut\",\"prepend\":false,\"prompt\":\"integrated_multimodal_description: [Shot 1] Ultra-realistic found-footage, one continuous 15-second handheld passenger shot inside an enclosed wooden tourist-boat cabin on the Amazon River, with the viewpoint staying inside the cabin, no visible recording device, no external camera angle, and consistent boat interior, benches, windows, and controls throughout. The frame begins with dense wet rainforest, low mist, dark river water, humid grey daylight, and distant smoke above the canopy visible through the side and front windows, while the boat naturally rocks and vibrates from its engine and the camera shakes strongly with small jolts, slight rolls, and tilts matching the hull. In the opening two seconds, a gigantic realistic pterosaur dives from above and crashes shoulder-first into the left-side cabin window; the heavy impact violently tilts the boat, throws tourists sideways across the benches, flexes the window, cracks its entire surface, and partially separates it from the wooden frame, while everyone screams non-verbally. The handheld camera struggles to remain upright as the boat sways through its wake; through the fractured window, several large pterosaurs circle low above the river and dive between the trees, and one rakes its claws across the wooden roof, ripping loose planks and showering the cabin with splinters. A frightened tourist (S1) shouts: <d>[English] They’re attacking the boat!</d> Next, the first pterosaur regains control above the water and attacks the same damaged window again; its long beak strikes with full momentum, the tempered glass bursts inward into thousands of small fragments, and the dinosaur thrusts its head through the opening, aggressively snapping at terrified passengers who fall backward and crawl between the benches. The boat captain accelerates and sharply steers toward a narrow channel beneath overhanging trees; the engine pitch rises, the hull leans realistically into the turn, and river water sprays across the broken window and onto the camera lens. A second pterosaur collides with the front windshield, making it explode inward from the impact, and the captain ducks as glass fragments scatter across the controls. The damaged tourist boat races beneath the low jungle canopy; the attacking pterosaur tries to follow, but its wide wings strike branches, forcing it to tumble sideways into the river with a massive splash. Another pterosaur claws briefly at the roof before losing its grip as the boat swerves. Tourists hold onto the seats while wind and water blast through the shattered windows. The camera falls onto the wet floor but continues recording at floor level as the boat disappears into mist, then the shot ends abruptly.\\noverall_soundscape: Authentic diesel engine drone, boat wake, cracking wood, breaking glass, heavy wing beats, water impacts, splinter impacts, and panicked non-verbal screaming fill the continuous cabin space.\\nnon_diegetic_music: N/A\",\"length_locked\":false,\"refs\":[],\"videos\":[],\"audios\":[],\"refmods\":[],\"length\":362}],\"run\":{\"mode\":\"all\",\"ids\":[],\"nonce\":\"\"},\"controlnet\":{\"strength\":1.0,\"start_percent\":0.0,\"end_percent\":1.0,\"mode\":\"hed\"}}",
+        1152,
+        640,
+        "project",
+        39
+      ],
+      "widgets_values_named": {
+        "timeline_data": "{\"version\":1,\"fps\":24,\"duration_frames\":362,\"global_prompt\":\"Photorealistic cinematic repaint for MiniMax H3 Ref2VA: use <Video 1> as the authoritative motion, blocking, timing, camera and performance guide. Preserve the source action, camera moves, character positions, gestures and lip articulation frame-for-frame while restyling the previs into a modern Hollywood sci-fi blockbuster with photorealistic materials, lighting, sets, wardrobe and VFX. <Audio 1> is the dialogue and location-sound reference; Each clip prompt below defines the exact subjects, objects, actions, spoken Russian dialogue, soundscape and non-diegetic score for that shot.\",\"audio_mode\":\"resample\",\"scene\":\"\",\"speakers\":[],\"refs\":[],\"ic_video\":[{\"id\":\"icv1\",\"label\":\"IC Video\",\"kind\":\"video\",\"source\":\"pterosaur_attack_1080p.mp4\",\"start\":0,\"end\":360,\"source_in\":0,\"max_short\":384}],\"ic_audio_tracks\":[{\"id\":\"atduqt5udy\",\"name\":\"Audio 1\",\"clips\":[]}],\"prompts\":[{\"id\":\"prm63q3xdu\",\"label\":\"Prompt 1\",\"start\":0,\"end\":362,\"join\":\"cut\",\"prepend\":false,\"prompt\":\"integrated_multimodal_description: [Shot 1] Ultra-realistic found-footage, one continuous 15-second handheld passenger shot inside an enclosed wooden tourist-boat cabin on the Amazon River, with the viewpoint staying inside the cabin, no visible recording device, no external camera angle, and consistent boat interior, benches, windows, and controls throughout. The frame begins with dense wet rainforest, low mist, dark river water, humid grey daylight, and distant smoke above the canopy visible through the side and front windows, while the boat naturally rocks and vibrates from its engine and the camera shakes strongly with small jolts, slight rolls, and tilts matching the hull. In the opening two seconds, a gigantic realistic pterosaur dives from above and crashes shoulder-first into the left-side cabin window; the heavy impact violently tilts the boat, throws tourists sideways across the benches, flexes the window, cracks its entire surface, and partially separates it from the wooden frame, while everyone screams non-verbally. The handheld camera struggles to remain upright as the boat sways through its wake; through the fractured window, several large pterosaurs circle low above the river and dive between the trees, and one rakes its claws across the wooden roof, ripping loose planks and showering the cabin with splinters. A frightened tourist (S1) shouts: <d>[English] They’re attacking the boat!</d> Next, the first pterosaur regains control above the water and attacks the same damaged window again; its long beak strikes with full momentum, the tempered glass bursts inward into thousands of small fragments, and the dinosaur thrusts its head through the opening, aggressively snapping at terrified passengers who fall backward and crawl between the benches. The boat captain accelerates and sharply steers toward a narrow channel beneath overhanging trees; the engine pitch rises, the hull leans realistically into the turn, and river water sprays across the broken window and onto the camera lens. A second pterosaur collides with the front windshield, making it explode inward from the impact, and the captain ducks as glass fragments scatter across the controls. The damaged tourist boat races beneath the low jungle canopy; the attacking pterosaur tries to follow, but its wide wings strike branches, forcing it to tumble sideways into the river with a massive splash. Another pterosaur claws briefly at the roof before losing its grip as the boat swerves. Tourists hold onto the seats while wind and water blast through the shattered windows. The camera falls onto the wet floor but continues recording at floor level as the boat disappears into mist, then the shot ends abruptly.\\noverall_soundscape: Authentic diesel engine drone, boat wake, cracking wood, breaking glass, heavy wing beats, water impacts, splinter impacts, and panicked non-verbal screaming fill the continuous cabin space.\\nnon_diegetic_music: N/A\",\"length_locked\":false,\"refs\":[],\"videos\":[],\"audios\":[],\"refmods\":[],\"length\":362}],\"run\":{\"mode\":\"all\",\"ids\":[],\"nonce\":\"\"},\"controlnet\":{\"strength\":1.0,\"start_percent\":0.0,\"end_percent\":1.0,\"mode\":\"hed\"}}",
+        "width": 1152,
+        "height": 640,
+        "project_name": "project",
+        "overlap_frames": 39
+      }
+    },
+    {
+      "id": 6,
+      "type": "H3DecodeTakes",
+      "pos": [
+        2550,
+        140
+      ],
+      "size": [
+        360,
+        260
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 25,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 23
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 24
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 21
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 22
+        },
+        {
+          "name": "color_lock",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "color_lock"
+          }
+        },
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": null
+        },
+        {
+          "name": "preview",
+          "type": "TELA_PREVIEW",
+          "link": null
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "window_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "window_seconds"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "links": [
+            26
+          ]
+        },
+        {
+          "name": "count",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "plan",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3DecodeTakes"
+      },
+      "widgets_values": [
+        "",
+        "off",
+        0,
+        0.0
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "color_lock": "off",
+        "crf": 0,
+        "window_seconds": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "type": "H3AutoCut",
+      "pos": [
+        2570,
+        460
+      ],
+      "size": [
+        360,
+        310
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 26,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "link": 35
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "output",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "output"
+          }
+        },
+        {
+          "name": "level_lock",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock"
+          }
+        },
+        {
+          "name": "level_lock_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "level_lock_frames"
+          }
+        },
+        {
+          "name": "level_lock_flicker",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock_flicker"
+          }
+        },
+        {
+          "name": "level_lock_local",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock_local"
+          }
+        },
+        {
+          "name": "crossfade",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "crossfade"
+          }
+        },
+        {
+          "name": "crossfade_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crossfade_frames"
+          }
+        },
+        {
+          "name": "audio_declick",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "audio_declick"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "path",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3AutoCut"
+      },
+      "widgets_values": [
+        "",
+        18,
+        "final",
+        true,
+        12,
+        true,
+        true,
+        true,
+        0,
+        false
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "crf": 18,
+        "output": "final",
+        "level_lock": true,
+        "level_lock_frames": 12,
+        "level_lock_flicker": true,
+        "level_lock_local": true,
+        "crossfade": true,
+        "crossfade_frames": 0,
+        "audio_declick": false
+      }
+    },
+    {
+      "id": 8,
+      "type": "MarkdownNote",
+      "pos": [
+        190,
+        520
+      ],
+      "size": [
+        780,
+        260
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "# H3 Timeline ? Fun ControlNet Union v1 (5 blocks) (reproduce the drama_boat pterosaur/boat run)\n\nInput video is the ORIGINAL source `input/pterosaur_attack_1080p.mp4` (1920x1080, 30fps, 450f; IC Video track decodes at timeline 24fps for 360 frames, last frame held for target 362). It is NOT the generated `shot_00001_00005.mp4`.\nTimeline state mirrors the drama_boat project that produced the pterosaur/boat video: IC Video track = `pterosaur_attack_1080p.mp4` (0..360, source_in 0, max_short 384), prompt 0..362 copied from `output/drama_boat/h3_project.json`, 1152x640, chunk 16s, seed 92343718276969, steps 8, cfg 1.0, euler/simple, denoise 0.75.\nFun ControlNet: `model_patch` <- ModelPatchLoader `minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors`; there is no separate control_video input - the timeline uses its IC Video track (`pterosaur_attack_1080p.mp4`) as the control video for each task, strength 1.0 / start 0.0 / end 1.0.\nCore H3 workflow. For the TelaEngine path use `tela_h3_fun_controlnet.json` (Tela v0.6.1+ native Fun ControlNet). Run, then compare against the generated `output/drama_boat/shot_00001_00005.mp4`.\n\nControl signal preprocessing: the timeline now converts the raw IC Video frames into HED soft-edge control maps by default (`controlnet.mode = \"hed\"`, matching the Union v1/v2 trained conditions: Canny / Depth / HED / MLSD / Pose); `\"canny\"` derives Canny edges and `\"raw\"` passes the IC Video frames through unchanged for a preprocessed control clip. The Tela/core path VAE-encodes the processed control maps; raw RGB video is NOT a valid ControlNet condition and produces slop.\n\nArchitecture (plan split): H3StudioTimeline outputs the conditional plan only. H3StudioPlanConditioning builds latents/conditioning/guides (it gets CLIP/VAE/audio VAE). H3StudioPlanSampler gets the prepared plan + MODEL (LoRAs) / MODEL_PATCH (Fun ControlNet) / TELA_CONFIG / PREVIEW / H3_SAMPLING and executes the tasks, so sampling parameters and model patches live on the sampler path, never on the timeline node."
+      ],
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 10,
+      "type": "H3StudioControlNetLoader",
+      "pos": [
+        600,
+        310
+      ],
+      "size": [
+        340,
+        100
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "name"
+          }
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "strength"
+          }
+        },
+        {
+          "name": "start_percent",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "start_percent"
+          }
+        },
+        {
+          "name": "end_percent",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "end_percent"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL_PATCH",
+          "type": "MODEL_PATCH",
+          "links": [
+            33
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioControlNetLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+        1.0,
+        0.0,
+        1.0
+      ],
+      "widgets_values_named": {
+        "name": "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+        "strength": 1.0,
+        "start_percent": 0.0,
+        "end_percent": 1.0
+      }
+    },
+    {
+      "id": 11,
+      "type": "H3StudioPlanConditioning",
+      "pos": [
+        1610,
+        130
+      ],
+      "size": [
+        420,
+        200
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "link": 27
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 28
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 29
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 30
+        }
+      ],
+      "outputs": [
+        {
+          "name": "prepared",
+          "type": "H3_PREP",
+          "links": [
+            31
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioPlanConditioning"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 12,
+      "type": "H3StudioPlanSampler",
+      "pos": [
+        2070,
+        140
+      ],
+      "size": [
+        420,
+        320
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "prepared",
+          "type": "H3_PREP",
+          "link": 31
+        },
+        {
+          "name": "sampling",
+          "type": "H3_SAMPLING",
+          "link": 34
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 32
+        },
+        {
+          "name": "model_patch",
+          "type": "MODEL_PATCH",
+          "link": 33
+        },
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": null
+        },
+        {
+          "name": "preview",
+          "type": "TELA_PREVIEW",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "links": [
+            25
+          ]
+        },
+        {
+          "name": "count",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "plan",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioPlanSampler"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 13,
+      "type": "H3StudioSampling",
+      "pos": [
+        1620,
+        510
+      ],
+      "size": [
+        400,
+        322
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "cfg",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "cfg"
+          }
+        },
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "sampler_name"
+          }
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "scheduler"
+          }
+        },
+        {
+          "name": "sigmas",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "sigmas"
+          }
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "denoise"
+          }
+        },
+        {
+          "name": "audio_denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_denoise"
+          }
+        },
+        {
+          "name": "video_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "video_shift"
+          }
+        },
+        {
+          "name": "audio_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_shift"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sampling",
+          "type": "H3_SAMPLING",
+          "links": [
+            34
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioSampling"
+      },
+      "widgets_values": [
+        92343718276969,
+        8,
+        1.0,
+        "euler",
+        "simple",
+        "",
+        0.75,
+        0.0,
+        12.0,
+        3.0
+      ],
+      "widgets_values_named": {
+        "seed": 92343718276969,
+        "steps": 8,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "sigmas": "",
+        "denoise": 0.75,
+        "audio_denoise": 0.0,
+        "video_shift": 12.0,
+        "audio_shift": 3.0
+      }
+    }
+  ],
+  "links": [
+    [
+      21,
+      1,
+      0,
+      6,
+      3,
+      "MODEL"
+    ],
+    [
+      22,
+      2,
+      0,
+      6,
+      4,
+      "CLIP"
+    ],
+    [
+      23,
+      3,
+      0,
+      6,
+      1,
+      "VAE"
+    ],
+    [
+      24,
+      4,
+      0,
+      6,
+      2,
+      "VAE"
+    ],
+    [
+      25,
+      12,
+      0,
+      6,
+      0,
+      "STRING"
+    ],
+    [
+      26,
+      6,
+      0,
+      7,
+      0,
+      "STRING"
+    ],
+    [
+      27,
+      5,
+      0,
+      11,
+      0,
+      "H3_PLAN"
+    ],
+    [
+      28,
+      2,
+      0,
+      11,
+      1,
+      "CLIP"
+    ],
+    [
+      29,
+      3,
+      0,
+      11,
+      2,
+      "VAE"
+    ],
+    [
+      30,
+      4,
+      0,
+      11,
+      3,
+      "VAE"
+    ],
+    [
+      31,
+      11,
+      0,
+      12,
+      0,
+      "H3_PREP"
+    ],
+    [
+      32,
+      1,
+      0,
+      12,
+      2,
+      "MODEL"
+    ],
+    [
+      33,
+      10,
+      0,
+      12,
+      3,
+      "MODEL_PATCH"
+    ],
+    [
+      34,
+      13,
+      0,
+      12,
+      1,
+      "H3_SAMPLING"
+    ],
+    [
+      35,
+      5,
+      0,
+      7,
+      1,
+      "H3_PLAN"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "1 - Model load",
+      "bounding": [
+        190,
+        40,
+        780,
+        440
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "2 - Stage 1 - Base generation",
+      "bounding": [
+        980,
+        40,
+        1990,
+        820
+      ],
+      "color": "#3f6f4f",
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

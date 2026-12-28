@@ -1,0 +1,2486 @@
+{
+  "last_node_id": 24,
+  "last_link_id": 69,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "TelaH3LoadDiffusion",
+      "pos": [
+        210,
+        120
+      ],
+      "size": [
+        360,
+        420
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "checkpoint",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "checkpoint"
+          }
+        },
+        {
+          "name": "quant",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "quant"
+          }
+        },
+        {
+          "name": "text_quant",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "text_quant"
+          }
+        },
+        {
+          "name": "spark",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "spark"
+          }
+        },
+        {
+          "name": "spark_topk",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "spark_topk"
+          }
+        },
+        {
+          "name": "spark_warmup",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "spark_warmup"
+          }
+        },
+        {
+          "name": "spectral",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "spectral"
+          }
+        },
+        {
+          "name": "qkv_chunk",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "qkv_chunk"
+          }
+        },
+        {
+          "name": "swiglu_quant",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "swiglu_quant"
+          }
+        },
+        {
+          "name": "cuda_graph",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "cuda_graph"
+          }
+        },
+        {
+          "name": "step_cache",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "step_cache"
+          }
+        },
+        {
+          "name": "vram_budget",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "vram_budget"
+          }
+        },
+        {
+          "name": "extra_options",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "extra_options"
+          }
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            38,
+            51
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TelaH3LoadDiffusion"
+      },
+      "widgets_values": [
+        "video\\Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors",
+        "dit=int8",
+        "int8",
+        "off",
+        0.2,
+        0.2,
+        "off",
+        "auto",
+        "on",
+        "off",
+        "off",
+        "",
+        ""
+      ],
+      "widgets_values_named": {
+        "checkpoint": "video\\Minimax-h3_Singularity_ref2va_v3_pruned_int8.safetensors",
+        "quant": "dit=int8",
+        "text_quant": "int8",
+        "spark": "off",
+        "spark_topk": 0.2,
+        "spark_warmup": 0.2,
+        "spectral": "off",
+        "qkv_chunk": "auto",
+        "swiglu_quant": "on",
+        "cuda_graph": "off",
+        "step_cache": "off",
+        "vram_budget": "",
+        "extra_options": ""
+      }
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [
+        600,
+        130
+      ],
+      "size": [
+        340,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "clip_name"
+          }
+        },
+        {
+          "name": "type",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "type"
+          }
+        },
+        {
+          "name": "device",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "device"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            40,
+            46,
+            63,
+            76
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "minimax",
+        "default"
+      ],
+      "widgets_values_named": {
+        "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [
+        220,
+        610
+      ],
+      "size": [
+        360,
+        70
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            41,
+            47,
+            64,
+            74
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_video_vae_fp16.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "pos": [
+        220,
+        730
+      ],
+      "size": [
+        360,
+        70
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "vae_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "vae_name"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            42,
+            48,
+            65,
+            75
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "minimax_h3_audio_vae_fp32.safetensors"
+      ],
+      "widgets_values_named": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    {
+      "id": 5,
+      "type": "H3StudioTimeline",
+      "pos": [
+        1010,
+        140
+      ],
+      "size": [
+        560,
+        580
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "timeline_data",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "timeline_data"
+          }
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "project_name",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "project_name"
+          }
+        },
+        {
+          "name": "overlap_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "overlap_frames"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "links": [
+            45,
+            62,
+            71,
+            73
+          ]
+        },
+        {
+          "name": "plan_json",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "upscale",
+          "type": "BOOLEAN",
+          "links": [
+            67
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioTimeline"
+      },
+      "widgets_values": [
+        "{\"version\":1,\"fps\":24,\"duration_frames\":362,\"global_prompt\":\"Photorealistic cinematic repaint for MiniMax H3 Ref2VA: use <Video 1> as the authoritative motion, blocking, timing, camera and performance guide. Preserve the source action, camera moves, character positions, gestures and lip articulation frame-for-frame while restyling the previs into a modern Hollywood sci-fi blockbuster with photorealistic materials, lighting, sets, wardrobe and VFX. <Audio 1> is the dialogue and location-sound reference; Each clip prompt below defines the exact subjects, objects, actions, spoken Russian dialogue, soundscape and non-diegetic score for that shot.\",\"audio_mode\":\"resample\",\"scene\":\"\",\"speakers\":[],\"refs\":[],\"ic_video\":[{\"id\":\"icv1\",\"label\":\"IC Video\",\"kind\":\"video\",\"source\":\"pterosaur_attack_1080p.mp4\",\"start\":0,\"end\":360,\"source_in\":0,\"max_short\":384}],\"ic_audio_tracks\":[{\"id\":\"atduqt5udy\",\"name\":\"Audio 1\",\"clips\":[]}],\"prompts\":[{\"id\":\"prm63q3xdu\",\"label\":\"Prompt 1\",\"start\":0,\"end\":362,\"join\":\"cut\",\"prepend\":false,\"prompt\":\"integrated_multimodal_description: [Shot 1] Ultra-realistic found-footage, one continuous 15-second handheld passenger shot inside an enclosed wooden tourist-boat cabin on the Amazon River, with the viewpoint staying inside the cabin, no visible recording device, no external camera angle, and consistent boat interior, benches, windows, and controls throughout. The frame begins with dense wet rainforest, low mist, dark river water, humid grey daylight, and distant smoke above the canopy visible through the side and front windows, while the boat naturally rocks and vibrates from its engine and the camera shakes strongly with small jolts, slight rolls, and tilts matching the hull. In the opening two seconds, a gigantic realistic pterosaur dives from above and crashes shoulder-first into the left-side cabin window; the heavy impact violently tilts the boat, throws tourists sideways across the benches, flexes the window, cracks its entire surface, and partially separates it from the wooden frame, while everyone screams non-verbally. The handheld camera struggles to remain upright as the boat sways through its wake; through the fractured window, several large pterosaurs circle low above the river and dive between the trees, and one rakes its claws across the wooden roof, ripping loose planks and showering the cabin with splinters. A frightened tourist (S1) shouts: <d>[English] They’re attacking the boat!</d> Next, the first pterosaur regains control above the water and attacks the same damaged window again; its long beak strikes with full momentum, the tempered glass bursts inward into thousands of small fragments, and the dinosaur thrusts its head through the opening, aggressively snapping at terrified passengers who fall backward and crawl between the benches. The boat captain accelerates and sharply steers toward a narrow channel beneath overhanging trees; the engine pitch rises, the hull leans realistically into the turn, and river water sprays across the broken window and onto the camera lens. A second pterosaur collides with the front windshield, making it explode inward from the impact, and the captain ducks as glass fragments scatter across the controls. The damaged tourist boat races beneath the low jungle canopy; the attacking pterosaur tries to follow, but its wide wings strike branches, forcing it to tumble sideways into the river with a massive splash. Another pterosaur claws briefly at the roof before losing its grip as the boat swerves. Tourists hold onto the seats while wind and water blast through the shattered windows. The camera falls onto the wet floor but continues recording at floor level as the boat disappears into mist, then the shot ends abruptly.\\noverall_soundscape: Authentic diesel engine drone, boat wake, cracking wood, breaking glass, heavy wing beats, water impacts, splinter impacts, and panicked non-verbal screaming fill the continuous cabin space.\\nnon_diegetic_music: N/A\",\"length_locked\":false,\"refs\":[],\"videos\":[],\"audios\":[],\"refmods\":[],\"length\":362}],\"run\":{\"mode\":\"all\",\"ids\":[],\"nonce\":\"\"},\"controlnet\":{\"strength\":1.0,\"start_percent\":0.0,\"end_percent\":1.0,\"mode\":\"hed\"}}",
+        1152,
+        640,
+        "project",
+        39
+      ],
+      "widgets_values_named": {
+        "timeline_data": "{\"version\":1,\"fps\":24,\"duration_frames\":362,\"global_prompt\":\"Photorealistic cinematic repaint for MiniMax H3 Ref2VA: use <Video 1> as the authoritative motion, blocking, timing, camera and performance guide. Preserve the source action, camera moves, character positions, gestures and lip articulation frame-for-frame while restyling the previs into a modern Hollywood sci-fi blockbuster with photorealistic materials, lighting, sets, wardrobe and VFX. <Audio 1> is the dialogue and location-sound reference; Each clip prompt below defines the exact subjects, objects, actions, spoken Russian dialogue, soundscape and non-diegetic score for that shot.\",\"audio_mode\":\"resample\",\"scene\":\"\",\"speakers\":[],\"refs\":[],\"ic_video\":[{\"id\":\"icv1\",\"label\":\"IC Video\",\"kind\":\"video\",\"source\":\"pterosaur_attack_1080p.mp4\",\"start\":0,\"end\":360,\"source_in\":0,\"max_short\":384}],\"ic_audio_tracks\":[{\"id\":\"atduqt5udy\",\"name\":\"Audio 1\",\"clips\":[]}],\"prompts\":[{\"id\":\"prm63q3xdu\",\"label\":\"Prompt 1\",\"start\":0,\"end\":362,\"join\":\"cut\",\"prepend\":false,\"prompt\":\"integrated_multimodal_description: [Shot 1] Ultra-realistic found-footage, one continuous 15-second handheld passenger shot inside an enclosed wooden tourist-boat cabin on the Amazon River, with the viewpoint staying inside the cabin, no visible recording device, no external camera angle, and consistent boat interior, benches, windows, and controls throughout. The frame begins with dense wet rainforest, low mist, dark river water, humid grey daylight, and distant smoke above the canopy visible through the side and front windows, while the boat naturally rocks and vibrates from its engine and the camera shakes strongly with small jolts, slight rolls, and tilts matching the hull. In the opening two seconds, a gigantic realistic pterosaur dives from above and crashes shoulder-first into the left-side cabin window; the heavy impact violently tilts the boat, throws tourists sideways across the benches, flexes the window, cracks its entire surface, and partially separates it from the wooden frame, while everyone screams non-verbally. The handheld camera struggles to remain upright as the boat sways through its wake; through the fractured window, several large pterosaurs circle low above the river and dive between the trees, and one rakes its claws across the wooden roof, ripping loose planks and showering the cabin with splinters. A frightened tourist (S1) shouts: <d>[English] They’re attacking the boat!</d> Next, the first pterosaur regains control above the water and attacks the same damaged window again; its long beak strikes with full momentum, the tempered glass bursts inward into thousands of small fragments, and the dinosaur thrusts its head through the opening, aggressively snapping at terrified passengers who fall backward and crawl between the benches. The boat captain accelerates and sharply steers toward a narrow channel beneath overhanging trees; the engine pitch rises, the hull leans realistically into the turn, and river water sprays across the broken window and onto the camera lens. A second pterosaur collides with the front windshield, making it explode inward from the impact, and the captain ducks as glass fragments scatter across the controls. The damaged tourist boat races beneath the low jungle canopy; the attacking pterosaur tries to follow, but its wide wings strike branches, forcing it to tumble sideways into the river with a massive splash. Another pterosaur claws briefly at the roof before losing its grip as the boat swerves. Tourists hold onto the seats while wind and water blast through the shattered windows. The camera falls onto the wet floor but continues recording at floor level as the boat disappears into mist, then the shot ends abruptly.\\noverall_soundscape: Authentic diesel engine drone, boat wake, cracking wood, breaking glass, heavy wing beats, water impacts, splinter impacts, and panicked non-verbal screaming fill the continuous cabin space.\\nnon_diegetic_music: N/A\",\"length_locked\":false,\"refs\":[],\"videos\":[],\"audios\":[],\"refmods\":[],\"length\":362}],\"run\":{\"mode\":\"all\",\"ids\":[],\"nonce\":\"\"},\"controlnet\":{\"strength\":1.0,\"start_percent\":0.0,\"end_percent\":1.0,\"mode\":\"hed\"}}",
+        "width": 1152,
+        "height": 640,
+        "project_name": "project",
+        "overlap_frames": 39
+      }
+    },
+    {
+      "id": 6,
+      "type": "TelaH3Preview",
+      "pos": [
+        600,
+        310
+      ],
+      "size": [
+        340,
+        120
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "tae",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "tae"
+          }
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "fps"
+          }
+        },
+        {
+          "name": "auto_download_if_missing",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "auto_download_if_missing"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "TELA_PREVIEW",
+          "type": "TELA_PREVIEW",
+          "links": [
+            39,
+            52
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TelaH3Preview"
+      },
+      "widgets_values": [
+        "auto",
+        4.0,
+        true
+      ],
+      "widgets_values_named": {
+        "tae": "auto",
+        "fps": 4.0,
+        "auto_download_if_missing": true
+      }
+    },
+    {
+      "id": 7,
+      "type": "H3DecodeTakes",
+      "pos": [
+        2550,
+        140
+      ],
+      "size": [
+        360,
+        260
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 43,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 41
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 42
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 40
+        },
+        {
+          "name": "color_lock",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "color_lock"
+          }
+        },
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 38
+        },
+        {
+          "name": "preview",
+          "type": "TELA_PREVIEW",
+          "link": 39
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "window_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "window_seconds"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "links": [
+            44
+          ]
+        },
+        {
+          "name": "count",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "plan",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3DecodeTakes"
+      },
+      "widgets_values": [
+        "",
+        "off",
+        0,
+        0.0
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "color_lock": "off",
+        "crf": 0,
+        "window_seconds": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "type": "H3AutoCut",
+      "pos": [
+        2570,
+        460
+      ],
+      "size": [
+        360,
+        310
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 44,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "link": 73
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "output",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "output"
+          }
+        },
+        {
+          "name": "level_lock",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock"
+          }
+        },
+        {
+          "name": "level_lock_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "level_lock_frames"
+          }
+        },
+        {
+          "name": "level_lock_flicker",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock_flicker"
+          }
+        },
+        {
+          "name": "level_lock_local",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock_local"
+          }
+        },
+        {
+          "name": "crossfade",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "crossfade"
+          }
+        },
+        {
+          "name": "crossfade_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crossfade_frames"
+          }
+        },
+        {
+          "name": "audio_declick",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "audio_declick"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "path",
+          "type": "STRING",
+          "links": [
+            66
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3AutoCut"
+      },
+      "widgets_values": [
+        "",
+        18,
+        "final",
+        true,
+        12,
+        true,
+        true,
+        true,
+        0,
+        false
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "crf": 18,
+        "output": "final",
+        "level_lock": true,
+        "level_lock_frames": 12,
+        "level_lock_flicker": true,
+        "level_lock_local": true,
+        "crossfade": true,
+        "crossfade_frames": 0,
+        "audio_declick": false
+      }
+    },
+    {
+      "id": 9,
+      "type": "MarkdownNote",
+      "pos": [
+        190,
+        880
+      ],
+      "size": [
+        780,
+        260
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {},
+      "widgets_values": [
+        "# H3 Timeline -> Tela H3 Fun ControlNet Union v1 (5 blocks) (reproduce the drama_boat pterosaur/boat run)\n\nTela H3 path: `TelaH3LoadDiffusion` + `TelaH3StudioTimeline` + `TelaH3StudioSampling` -> `TelaH3Preview` -> `TelaH3DecodeTakes` -> `TelaH3AutoCut`.\nInput video is the ORIGINAL source `input/pterosaur_attack_1080p.mp4` (1920x1080, 30fps, 450f; IC Video track decodes at timeline 24fps for 360 frames, last frame held for target 362). It is NOT the generated `shot_00001_00005.mp4`.\nTimeline state mirrors the drama_boat project: IC Video track = `pterosaur_attack_1080p.mp4` (0..360, source_in 0, max_short 384), prompt 0..362 copied from `output/drama_boat/h3_project.json`, 1152x640, chunk 16s, seed 92343718276969, steps 8, cfg 1.0, euler/simple, denoise 0.75.\nFun ControlNet: `model_patch` <- ModelPatchLoader `minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors`; there is no separate control_video input - the timeline uses its IC Video track (`pterosaur_attack_1080p.mp4`) as the control video for each task, strength 1.0 / start 0.0 / end 1.0.\nThe Tela path encodes each task's control frames with the H3 video VAE, sends `control_latent` + `control_schedule` in request.safetensors, and passes `controlnet=model_patches/..:strength:start:end` to TelaEngine v0.6.1 (INT8/BF16 pruned checkpoint needed; uses INT8/BF16 DiT).\nRun and compare against the generated `output/drama_boat/shot_00001_00005.mp4`.\n\nControl signal preprocessing: the timeline now converts the raw IC Video frames into HED soft-edge control maps by default (`controlnet.mode = \"hed\"`, matching the Union v1/v2 trained conditions: Canny / Depth / HED / MLSD / Pose); `\"canny\"` derives Canny edges and `\"raw\"` passes the IC Video frames through unchanged for a preprocessed control clip. The Tela/core path VAE-encodes the processed control maps; raw RGB video is NOT a valid ControlNet condition and produces slop.\n\nArchitecture (plan split): H3StudioTimeline outputs the conditional plan only. H3StudioPlanConditioning builds latents/conditioning/guides (it gets CLIP/VAE/audio VAE). H3StudioPlanSampler gets the prepared plan + MODEL (LoRAs) / MODEL_PATCH (Fun ControlNet) / TELA_CONFIG / PREVIEW / H3_SAMPLING and executes the tasks, so sampling parameters and model patches live on the sampler path, never on the timeline node."
+      ],
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 11,
+      "type": "H3StudioControlNetLoader",
+      "pos": [
+        600,
+        470
+      ],
+      "size": [
+        340,
+        100
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "name"
+          }
+        },
+        {
+          "name": "strength",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "strength"
+          }
+        },
+        {
+          "name": "start_percent",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "start_percent"
+          }
+        },
+        {
+          "name": "end_percent",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "end_percent"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL_PATCH",
+          "type": "MODEL_PATCH",
+          "links": [
+            50
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioControlNetLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+        1.0,
+        0.0,
+        1.0
+      ],
+      "widgets_values_named": {
+        "name": "minimax_h3_fun_controlnet_union_pruned_int8_convrot.safetensors",
+        "strength": 1.0,
+        "start_percent": 0.0,
+        "end_percent": 1.0
+      }
+    },
+    {
+      "id": 12,
+      "type": "H3StudioPlanConditioning",
+      "pos": [
+        1610,
+        130
+      ],
+      "size": [
+        420,
+        200
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "link": 45
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 46
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 47
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 48
+        }
+      ],
+      "outputs": [
+        {
+          "name": "prepared",
+          "type": "H3_PREP",
+          "links": [
+            49
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioPlanConditioning"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 13,
+      "type": "H3StudioPlanSampler",
+      "pos": [
+        2070,
+        140
+      ],
+      "size": [
+        420,
+        320
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "prepared",
+          "type": "H3_PREP",
+          "link": 49
+        },
+        {
+          "name": "sampling",
+          "type": "H3_SAMPLING",
+          "link": 68
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "model_patch",
+          "type": "MODEL_PATCH",
+          "link": 50
+        },
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 53
+        },
+        {
+          "name": "preview",
+          "type": "TELA_PREVIEW",
+          "link": 52
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "links": [
+            43,
+            61
+          ]
+        },
+        {
+          "name": "count",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "plan",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioPlanSampler"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 14,
+      "type": "TelaH3ContextWindows",
+      "pos": [
+        1680,
+        390
+      ],
+      "size": [
+        280,
+        58
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "d6073b3bd66d09e8f8ff05bed469705aaf77547d",
+        "Node name for S&R": "TelaH3ContextWindows"
+      },
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 51
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            53
+          ]
+        }
+      ],
+      "widgets_values": [
+        "single_pass"
+      ],
+      "widgets_values_named": {
+        "type": "single_pass"
+      }
+    },
+    {
+      "id": 15,
+      "type": "TelaH3LoadDiffusion",
+      "pos": [
+        1010,
+        1140
+      ],
+      "size": [
+        360,
+        360
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "unknown",
+        "Node name for S&R": "TelaH3LoadDiffusion"
+      },
+      "inputs": [
+        {
+          "name": "model",
+          "shape": 7,
+          "type": "MODEL",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            54,
+            57
+          ]
+        }
+      ],
+      "widgets_values": [
+        "video\\minimax_h3_hybrid_fl2va_ref2va_DopeRef_pruned_int8_convrot.safetensors",
+        "dit=int8",
+        "int8",
+        "off",
+        0.2,
+        0.2,
+        "off",
+        "auto",
+        "on",
+        "off",
+        "off",
+        "",
+        ""
+      ],
+      "title": "Refiner Tela load (2K / 2K IC)"
+    },
+    {
+      "id": 16,
+      "type": "TelaH3LoadLoraStack",
+      "pos": [
+        1400,
+        1140
+      ],
+      "size": [
+        360,
+        290
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "unknown",
+        "Node name for S&R": "TelaH3LoadLoraStack"
+      },
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 54
+        },
+        {
+          "label": "LoRA #1 lora_name",
+          "name": "loras.0.lora_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "loras.0.lora_name"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #1 strength",
+          "name": "loras.0.strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "loras.0.strength"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #1 enabled",
+          "name": "loras.0.enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "loras.0.enabled"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #2 lora_name",
+          "name": "loras.1.lora_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "loras.1.lora_name"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #2 strength",
+          "name": "loras.1.strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "loras.1.strength"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #2 enabled",
+          "name": "loras.1.enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "loras.1.enabled"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            55
+          ]
+        }
+      ],
+      "widgets_values": [
+        2,
+        "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        1.0,
+        true,
+        "minimax\\usecase\\minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors",
+        1.0,
+        true
+      ],
+      "widgets_values_named": {
+        "loras": 2,
+        "loras.0.lora_name": "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        "loras.0.strength": 1.0,
+        "loras.0.enabled": true,
+        "loras.1.lora_name": "minimax\\usecase\\minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors",
+        "loras.1.strength": 1.0,
+        "loras.1.enabled": true
+      },
+      "title": "Refiner LoRA 2K"
+    },
+    {
+      "id": 17,
+      "type": "TelaH3ContextWindows",
+      "pos": [
+        1400,
+        970
+      ],
+      "size": [
+        340,
+        120
+      ],
+      "flags": {},
+      "order": 17,
+      "mode": 0,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "d6073b3bd66d09e8f8ff05bed469705aaf77547d",
+        "Node name for S&R": "TelaH3ContextWindows",
+        "obvpm_group_muted": true
+      },
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 55
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            56
+          ]
+        }
+      ],
+      "widgets_values": [
+        "obvpm",
+        5.0,
+        1.25
+      ],
+      "title": "Refiner context windows 2K",
+      "widgets_values_named": {
+        "type": "obvpm",
+        "type.window_seconds": 5.0,
+        "type.overlap_seconds": 1.25
+      }
+    },
+    {
+      "id": 18,
+      "type": "TelaH3LoadLoraStack",
+      "pos": [
+        1790,
+        1140
+      ],
+      "size": [
+        360,
+        290
+      ],
+      "flags": {},
+      "order": 18,
+      "mode": 0,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "unknown",
+        "Node name for S&R": "TelaH3LoadLoraStack"
+      },
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 57
+        },
+        {
+          "label": "LoRA #1 lora_name",
+          "name": "loras.0.lora_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "loras.0.lora_name"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #1 strength",
+          "name": "loras.0.strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "loras.0.strength"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #1 enabled",
+          "name": "loras.0.enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "loras.0.enabled"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #2 lora_name",
+          "name": "loras.1.lora_name",
+          "type": "COMBO",
+          "widget": {
+            "name": "loras.1.lora_name"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #2 strength",
+          "name": "loras.1.strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "loras.1.strength"
+          },
+          "link": null
+        },
+        {
+          "label": "LoRA #2 enabled",
+          "name": "loras.1.enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "loras.1.enabled"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": [
+            58
+          ]
+        }
+      ],
+      "widgets_values": [
+        2,
+        "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        1.0,
+        true,
+        "minimax\\usecase\\minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors",
+        1.0,
+        true
+      ],
+      "widgets_values_named": {
+        "loras": 2,
+        "loras.0.lora_name": "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        "loras.0.strength": 1.0,
+        "loras.0.enabled": true,
+        "loras.1.lora_name": "minimax\\usecase\\minimax_h3_open_regenerate_2k_ic_lora_avg_rank_21_bf16.safetensors",
+        "loras.1.strength": 1.0,
+        "loras.1.enabled": true
+      },
+      "title": "Refiner LoRA 2K IC"
+    },
+    {
+      "id": 19,
+      "type": "TelaH3ContextWindows",
+      "pos": [
+        1790,
+        970
+      ],
+      "size": [
+        340,
+        120
+      ],
+      "flags": {},
+      "order": 19,
+      "mode": 0,
+      "properties": {
+        "aux_id": "supermind-poster/ComfyUI-TelaEngine",
+        "ver": "d6073b3bd66d09e8f8ff05bed469705aaf77547d",
+        "Node name for S&R": "TelaH3ContextWindows",
+        "obvpm_group_muted": true
+      },
+      "inputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 58
+        }
+      ],
+      "outputs": [
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "obvpm",
+        5.0,
+        1.25
+      ],
+      "title": "Refiner context windows 2K IC",
+      "widgets_values_named": {
+        "type": "obvpm",
+        "type.window_seconds": 5.0,
+        "type.overlap_seconds": 1.25
+      }
+    },
+    {
+      "id": 20,
+      "type": "LatentUpscaleModelLoader",
+      "pos": [
+        2180,
+        1050
+      ],
+      "size": [
+        300,
+        60
+      ],
+      "flags": {},
+      "order": 20,
+      "mode": 0,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.47.0",
+        "Node name for S&R": "LatentUpscaleModelLoader",
+        "obvpm_group_muted": true
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "LATENT_UPSCALE_MODEL",
+          "type": "LATENT_UPSCALE_MODEL",
+          "links": [
+            60
+          ]
+        }
+      ],
+      "widgets_values": [
+        "Minimax_h3_NEXORA_LatentUpscaler_FP16_Steps6056.safetensors"
+      ],
+      "title": "Upscale model"
+    },
+    {
+      "id": 21,
+      "type": "H3StudioPlanUpsampler",
+      "title": "Upscale Plan Sampler (core/Tela, 2K / 2K IC / AddGuide)",
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 61,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "link": 62
+        },
+        {
+          "name": "mode",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "mode"
+          }
+        },
+        {
+          "name": "megapixels",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "megapixels"
+          }
+        },
+        {
+          "name": "auto_vram_windows",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "auto_vram_windows"
+          }
+        },
+        {
+          "name": "de_rope",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "de_rope"
+          }
+        },
+        {
+          "name": "sampling",
+          "type": "H3_SAMPLING",
+          "link": 69
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 63
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 64
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 65
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "prompt"
+          }
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": 56
+        },
+        {
+          "name": "upscale_model",
+          "type": "LATENT_UPSCALE_MODEL",
+          "link": 60
+        },
+        {
+          "name": "preview",
+          "type": "TELA_PREVIEW",
+          "link": null
+        },
+        {
+          "name": "base_video",
+          "type": "STRING",
+          "link": 66,
+          "widget": {
+            "name": "base_video"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "links": [
+            70
+          ]
+        },
+        {
+          "name": "count",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "plan",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "",
+        "2k",
+        2.0,
+        false,
+        false,
+        "",
+        ""
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "mode": "2k",
+        "megapixels": 2.0,
+        "prompt": "",
+        "base_video": "",
+        "auto_vram_windows": false,
+        "de_rope": false
+      },
+      "properties": {
+        "Node name for S&R": "H3StudioPlanUpsampler"
+      },
+      "size": [
+        420,
+        560
+      ],
+      "pos": [
+        2180,
+        1180
+      ],
+      "mode": 0,
+      "flags": {},
+      "order": 27
+    },
+    {
+      "id": 22,
+      "type": "H3StudioGroupMute",
+      "pos": [
+        1020,
+        980
+      ],
+      "size": [
+        360,
+        110
+      ],
+      "flags": {
+        "collapsed": true
+      },
+      "order": 21,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mute",
+          "type": "BOOLEAN",
+          "link": 67,
+          "widget": {
+            "name": "mute"
+          }
+        },
+        {
+          "name": "invert",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "invert"
+          }
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "H3StudioGroupMute"
+      },
+      "widgets_values": [
+        false,
+        true
+      ],
+      "widgets_values_named": {
+        "mute": false,
+        "invert": true
+      }
+    },
+    {
+      "id": 23,
+      "type": "H3StudioSampling",
+      "pos": [
+        1620,
+        510
+      ],
+      "size": [
+        400,
+        322
+      ],
+      "flags": {},
+      "order": 22,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "cfg",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "cfg"
+          }
+        },
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "sampler_name"
+          }
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "scheduler"
+          }
+        },
+        {
+          "name": "sigmas",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "sigmas"
+          }
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "denoise"
+          }
+        },
+        {
+          "name": "audio_denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_denoise"
+          }
+        },
+        {
+          "name": "video_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "video_shift"
+          }
+        },
+        {
+          "name": "audio_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_shift"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sampling",
+          "type": "H3_SAMPLING",
+          "links": [
+            68
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioSampling"
+      },
+      "widgets_values": [
+        92343718276969,
+        8,
+        1.0,
+        "euler",
+        "simple",
+        "",
+        0.75,
+        0.0,
+        12.0,
+        3.0
+      ],
+      "widgets_values_named": {
+        "seed": 92343718276969,
+        "steps": 8,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "sigmas": "",
+        "denoise": 0.75,
+        "audio_denoise": 0.0,
+        "video_shift": 12.0,
+        "audio_shift": 3.0
+      }
+    },
+    {
+      "id": 24,
+      "type": "H3StudioSampling",
+      "pos": [
+        1400,
+        1490
+      ],
+      "size": [
+        350,
+        300
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "seed",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "seed"
+          }
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "steps"
+          }
+        },
+        {
+          "name": "cfg",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "cfg"
+          }
+        },
+        {
+          "name": "sampler_name",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "sampler_name"
+          }
+        },
+        {
+          "name": "scheduler",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "scheduler"
+          }
+        },
+        {
+          "name": "sigmas",
+          "type": "STRING",
+          "link": null,
+          "widget": {
+            "name": "sigmas"
+          }
+        },
+        {
+          "name": "denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "denoise"
+          }
+        },
+        {
+          "name": "audio_denoise",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_denoise"
+          }
+        },
+        {
+          "name": "video_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "video_shift"
+          }
+        },
+        {
+          "name": "audio_shift",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "audio_shift"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sampling",
+          "type": "H3_SAMPLING",
+          "links": [
+            69
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3StudioSampling"
+      },
+      "widgets_values": [
+        42,
+        4,
+        1.0,
+        "euler",
+        "simple",
+        "",
+        1.0,
+        0.0,
+        12.0,
+        3.0
+      ],
+      "widgets_values_named": {
+        "seed": 42,
+        "steps": 4,
+        "cfg": 1.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "sigmas": "",
+        "denoise": 1.0,
+        "audio_denoise": 0.0,
+        "video_shift": 12.0,
+        "audio_shift": 3.0
+      }
+    },
+    {
+      "id": 25,
+      "type": "H3DecodeTakes",
+      "title": "Stage 2 Decode Takes (upscaled latents -> MP4)",
+      "pos": [
+        2630,
+        980
+      ],
+      "size": [
+        420,
+        280
+      ],
+      "flags": {},
+      "order": 25,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 70,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 74
+        },
+        {
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 75
+        },
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 76
+        },
+        {
+          "name": "color_lock",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "color_lock"
+          }
+        },
+        {
+          "name": "tela",
+          "type": "TELA_CONFIG",
+          "link": null
+        },
+        {
+          "name": "preview",
+          "type": "TELA_PREVIEW",
+          "link": null
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "window_seconds",
+          "type": "FLOAT",
+          "link": null,
+          "widget": {
+            "name": "window_seconds"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "links": [
+            72
+          ]
+        },
+        {
+          "name": "count",
+          "type": "INT",
+          "links": []
+        },
+        {
+          "name": "plan",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3DecodeTakes"
+      },
+      "widgets_values": [
+        "",
+        "off",
+        0,
+        0.0
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "color_lock": "off",
+        "crf": 0,
+        "window_seconds": 0.0
+      }
+    },
+    {
+      "id": 26,
+      "type": "H3AutoCut",
+      "title": "Stage 2 AutoCut (upscaled final seamless assembly)",
+      "pos": [
+        2630,
+        1370
+      ],
+      "size": [
+        420,
+        360
+      ],
+      "flags": {},
+      "order": 26,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "sequence",
+          "type": "STRING",
+          "link": 72,
+          "widget": {
+            "name": "sequence"
+          }
+        },
+        {
+          "name": "plan",
+          "type": "H3_PLAN",
+          "link": 71
+        },
+        {
+          "name": "crf",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crf"
+          }
+        },
+        {
+          "name": "output",
+          "type": "COMBO",
+          "link": null,
+          "widget": {
+            "name": "output"
+          }
+        },
+        {
+          "name": "level_lock",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock"
+          }
+        },
+        {
+          "name": "level_lock_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "level_lock_frames"
+          }
+        },
+        {
+          "name": "level_lock_flicker",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock_flicker"
+          }
+        },
+        {
+          "name": "level_lock_local",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "level_lock_local"
+          }
+        },
+        {
+          "name": "crossfade",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "crossfade"
+          }
+        },
+        {
+          "name": "crossfade_frames",
+          "type": "INT",
+          "link": null,
+          "widget": {
+            "name": "crossfade_frames"
+          }
+        },
+        {
+          "name": "audio_declick",
+          "type": "BOOLEAN",
+          "link": null,
+          "widget": {
+            "name": "audio_declick"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "path",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3AutoCut"
+      },
+      "widgets_values": [
+        "",
+        18,
+        "upscale_final",
+        true,
+        12,
+        true,
+        true,
+        true,
+        0,
+        false
+      ],
+      "widgets_values_named": {
+        "sequence": "",
+        "crf": 18,
+        "output": "upscale_final",
+        "level_lock": true,
+        "level_lock_frames": 12,
+        "level_lock_flicker": true,
+        "level_lock_local": true,
+        "crossfade": true,
+        "crossfade_frames": 0,
+        "audio_declick": false
+      }
+    }
+  ],
+  "links": [
+    [
+      38,
+      1,
+      0,
+      7,
+      6,
+      "TELA_CONFIG"
+    ],
+    [
+      39,
+      6,
+      0,
+      7,
+      7,
+      "TELA_PREVIEW"
+    ],
+    [
+      40,
+      2,
+      0,
+      7,
+      4,
+      "CLIP"
+    ],
+    [
+      41,
+      3,
+      0,
+      7,
+      1,
+      "VAE"
+    ],
+    [
+      42,
+      4,
+      0,
+      7,
+      2,
+      "VAE"
+    ],
+    [
+      43,
+      13,
+      0,
+      7,
+      0,
+      "STRING"
+    ],
+    [
+      44,
+      7,
+      0,
+      8,
+      0,
+      "STRING"
+    ],
+    [
+      45,
+      5,
+      0,
+      12,
+      0,
+      "H3_PLAN"
+    ],
+    [
+      46,
+      2,
+      0,
+      12,
+      1,
+      "CLIP"
+    ],
+    [
+      47,
+      3,
+      0,
+      12,
+      2,
+      "VAE"
+    ],
+    [
+      48,
+      4,
+      0,
+      12,
+      3,
+      "VAE"
+    ],
+    [
+      49,
+      12,
+      0,
+      13,
+      0,
+      "H3_PREP"
+    ],
+    [
+      50,
+      11,
+      0,
+      13,
+      3,
+      "MODEL_PATCH"
+    ],
+    [
+      51,
+      1,
+      0,
+      14,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      52,
+      6,
+      0,
+      13,
+      5,
+      "TELA_PREVIEW"
+    ],
+    [
+      53,
+      14,
+      0,
+      13,
+      4,
+      "TELA_CONFIG"
+    ],
+    [
+      54,
+      15,
+      0,
+      16,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      55,
+      16,
+      0,
+      17,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      56,
+      17,
+      0,
+      21,
+      12,
+      "TELA_CONFIG"
+    ],
+    [
+      57,
+      15,
+      0,
+      18,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      58,
+      18,
+      0,
+      19,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
+      60,
+      20,
+      0,
+      21,
+      13,
+      "LATENT_UPSCALE_MODEL"
+    ],
+    [
+      61,
+      13,
+      0,
+      21,
+      0,
+      "STRING"
+    ],
+    [
+      62,
+      5,
+      0,
+      21,
+      1,
+      "H3_PLAN"
+    ],
+    [
+      63,
+      2,
+      0,
+      21,
+      7,
+      "CLIP"
+    ],
+    [
+      64,
+      3,
+      0,
+      21,
+      8,
+      "VAE"
+    ],
+    [
+      65,
+      4,
+      0,
+      21,
+      9,
+      "VAE"
+    ],
+    [
+      66,
+      8,
+      0,
+      21,
+      15,
+      "STRING"
+    ],
+    [
+      67,
+      5,
+      2,
+      22,
+      0,
+      "BOOLEAN"
+    ],
+    [
+      68,
+      23,
+      0,
+      13,
+      1,
+      "H3_SAMPLING"
+    ],
+    [
+      69,
+      24,
+      0,
+      21,
+      6,
+      "H3_SAMPLING"
+    ],
+    [
+      70,
+      21,
+      0,
+      25,
+      0,
+      "STRING"
+    ],
+    [
+      71,
+      5,
+      0,
+      26,
+      1,
+      "H3_PLAN"
+    ],
+    [
+      72,
+      25,
+      0,
+      26,
+      0,
+      "STRING"
+    ],
+    [
+      73,
+      5,
+      0,
+      8,
+      1,
+      "H3_PLAN"
+    ],
+    [
+      74,
+      3,
+      0,
+      25,
+      1,
+      "VAE"
+    ],
+    [
+      75,
+      4,
+      0,
+      25,
+      2,
+      "VAE"
+    ],
+    [
+      76,
+      2,
+      0,
+      25,
+      4,
+      "CLIP"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "1 - Model load",
+      "bounding": [
+        190,
+        40,
+        780,
+        790
+      ],
+      "color": "#3f789e",
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "2 - Stage 1 - Base generation",
+      "bounding": [
+        980,
+        40,
+        1990,
+        820
+      ],
+      "color": "#3f6f4f",
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "3 - Stage 2 - Upscale (bypass toggle)",
+      "bounding": [
+        990,
+        880,
+        2100,
+        970
+      ],
+      "color": "#7a5430",
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1,
+      "offset": [
+        0,
+        0
+      ]
+    }
+  },
+  "version": 0.4
+}

@@ -295,7 +295,7 @@ sampler.
 | Input | Type | Default | Purpose |
 |---|---|---|---|
 | `tela` | TELA_CONFIG | — | Config to attach window settings to. |
-| `type` | dynamic combo | `auto` | `off`: pass the config through untouched (bypassed, no extra settings shown; automation-friendly). `auto`: show both groups, use `obvpm` when the conditioning has a multi-clip joint table, else `comfy`. `comfy`: show the frame-window settings; request-mode outer windows on Tela's H3 window plan. `obvpm`: show the seconds-window settings; outer per-clip anchored windows. |
+| `type` | dynamic combo | `auto` | `off`: pass the config through untouched (bypassed, no extra settings shown; automation-friendly). `auto`: show both groups, use `obvpm` when the conditioning has a multi-clip joint table, else `comfy`. `comfy`: show the frame-window settings; request-mode outer windows on Tela's H3 window plan. `obvpm`: show the seconds-window settings; outer per-clip anchored windows. `single_pass`: for H3 Studio ? segment-level chunking is kept (one task per prompt segment), but there is no chunking inside a segment; each segment renders single-pass in one request (no context windows, no engine auto-windowing). Needs enough VRAM for the whole segment, otherwise the engine fails instead of splitting. |
 
 Settings shown for `comfy` (and `auto`):
 
@@ -324,7 +324,8 @@ Settings shown for `obvpm` (and `auto`):
 | `overlap_seconds` | float | 1.25 | `obvpm`: outer window overlap in seconds (< window_seconds). |
 
 Output: `TELA_CONFIG` (a copy with `context_windows` attached; `type=off`
-returns a copy of the input config without attaching anything).
+returns a copy of the input config without attaching anything; `type=single_pass`
+attaches `{"type": "single_pass"}`).
 
 ## Tela H3 Continue (`TelaH3Continue`)
 
@@ -415,12 +416,28 @@ connected (including bypassed/muted), so disabling works as expected.
 
 Port of the OBVPM 2K IC Refiner Encode for the in-context upscale refine:
 upscales the joint draft latent to a megapixel budget and packs ready
-per-clip IC conditioning (each clip's upscaled slice as its own reference
-block) with the joint table attached, so `Tela H3 Sampler` refines every
+per-clip IC conditioning (each clip's **draft** latent slice as its own
+in-context reference block, matching Open-H3 2K IC; the target stays the
+upscaled latent) with the joint table attached, so `Tela H3 Sampler` refines every
 window under the clip that owns it. The IC LoRA (e.g.
 Open-H3-Regenerate-2K-IC) regenerates each segment from its draft reference.
 The layout input is optional: without it the whole latent is refined as a
 single clip (plain single-pass IC refine, no split conditioning).
+
+The 2 fps draft presentation fed to the text encoder is decoded once and then
+sliced and encoded **per layout clip** before conditions are built, so a long
+extend chain is never sent to Qwen3-VL as one giant prompt.  With an explicit
+`cond_windows` plan (used by Studio's 2K IC upscaler) each Tela outer window
+gets its own matching draft reference slice + presentation clip, so windowed
+timelines behave like independent short Open-H3 IC clips instead of reusing a
+full-clip reference (which caused temporal drift). Studio also passes the
+already decoded `H3AutoCut` base video (`base_video`) as the presentation
+source, avoiding the draft VAE decode; the standalone node falls back to one
+internally chunked VAE decode when no base video is given.  Sigma schedules
+are used exactly as supplied (no automatic remap). Studio's separate
+`2k_addguide` upscale mode is the LMS Repair path:
+prompt + empty latent + source video passed through `MiniMaxH3AddGuide`
+keyframes (no IC refs, no latent upscale model; draft audio is held as-is).
 
 | Input | Type | Default | Purpose |
 |---|---|---|---|

@@ -2,89 +2,91 @@
 
 [English](README.md) | **Русский**
 
-Запуск **MiniMax H3** через C++/CUDA-движок [Tela](https://github.com/sfumato-ai/tela) **внутри процесса** ComfyUI, при этом остальной граф (энкодер + штатный `VAEDecode`) остаётся нетронутым. Полный справочник по нодам: [`docs/NODES.md`](docs/NODES.md) (на английском).
+MiniMax H3 в ComfyUI: движок **Tela C++/CUDA** прямо внутри обычного графа, таймлайн **H3 Studio** и отдельные ноды для refine.
 
-## Ноды
-
-| Нода | Назначение |
-|---|---|
-| `Tela H3 Load Diffusion` | Выпадающий список чекпоинтов + опции оптимизации движка → непрозрачный конфиг. |
-| `Tela H3 Load LoRA Stack` | Цепочка строк LoRA (имя/сила/включена), добавляемых в конфиг. |
-| `Tela H3 Context Windows` | Настройки окон на конфиге с UI по типу: `off` (пропуск мимо), `comfy` (внешние окна запросов по плану окон H3 Tela, с `split_cond`/`blend`/`cut`), `obvpm` (внешние окна с якорением по клипам) или `auto`. |
-| `Tela Basic Scheduler` | Аналог BasicScheduler ComfyUI для Tela: scheduler/steps/denoise/`video_shift` → стандартный тензор `SIGMAS`. |
-| `Tela H3 Sampler` | Замена KSampler: кондиционирование + AV-латент + `tela_sampler` + `sigmas` → прогон DiT Tela → очищенный AV-латент для штатного `VAEDecode`. Опциональный `continue_latent` (якорь tail/head). |
-| `Tela H3 Continue` | Настройки для `continue_latent` сэмплера: сторона (tail/head), кадры, `at`, аудио, жёсткая маска или мягкий keyframe. |
-| `Tela H3 Save AV Latent` / `Tela H3 Load AV Latent` | Запись/чтение `tela_av_latent_v1` safetensors (видео + аудио) для `tela decode` / `--extend` и обмена латентами. |
-| `Tela Sampler Selector` / `Tela Scheduler Selector` | Выбор имени; COMBO-выходы для входа сэмплера `tela_sampler` и входа `scheduler` планировщика. |
-| `Tela H3 Preview` | Живое превью TAEH3: кадры каждого шага проигрываются анимацией 128px в превью прогресса сэмплера. |
-| `Tela H3 2K IC Refiner Encode` | Кодирование OBVPM 2K IC-рефайна: апскейл общего латента + in-context референсы по клипам + joint-таблица. Вход `layout` опционален. |
-| `Tela H3 Latent Info` | Геометрия H3-латента: кадры/ширина/высота (+ размеры под мегапиксельный бюджет). |
-
-```
-Tela H3 Load Diffusion ──► Tela H3 Load LoRA Stack ──► Tela H3 Context Windows ──► Tela H3 Sampler ──► VAEDecode
-Tela Basic Scheduler ────────────────────── SIGMAS ───────────────────────────────►  sigmas
-Tela Sampler Selector ────────────────────────────────────────────────────────────►  tela_sampler
-Tela H3 Preview ──────────────────────────────────────────────────────────────────►  preview (опционально)
-Tela H3 Continue ─────────────────────────────────────────────────────────────────►  (конфиг: настройки continue)
-Tela H3 Load AV Latent ───────────────────────────────────────────────────────────►  continue_latent (опционально)
-Tela H3 Sampler ──────────────────────────────────────────────────────────────────►  Tela H3 Save AV Latent
-MiniMaxH3ReferenceToVideo / Joint Conditioning ───────────────────────────────────►  positive / latent_image
-```
-
-## Возможности сэмплера
-
-- **Расписание — снаружи**: `Tela Basic Scheduler` делает то же, что `BasicScheduler` ComfyUI (список планировщиков `simple`, `sgm_uniform`, `karras`, `exponential`, `ddim_uniform`, `beta`, `normal`, `linear_quadratic`, `kl_optimal`, …; `steps`; `denoise`) на AV flow-сетке H3 с `video_shift` и выдаёт обычный тензор `SIGMAS`. Сэмплер принимает `sigmas` напрямую, поэтому между ними работает любая стандартная нода сигм — `SplitSigmas` / `SplitSigmasDenoise` для low/high-проходов, `ManualSigmas` или сторонние планировщики.
-- **Denoise / частичные сигмы**: полное расписание стартует из шума; частичное — из входного латента, зашумлённого до `sigmas[0]`; расписание, заканчивающееся выше 0, получает обратное масштабирование шума как в ComfyUI (`x / (1 - sigma_last)`), чтобы выход high-сигм можно было подать в low-сигмы.
-- **Выбор сэмплера тоже снаружи**: вход `tela_sampler` (COMBO; подключите `Tela Sampler Selector` или выберите прямо на ноде).
-- **Маски/пины**: `noise_mask` латента (например, пины OBVPM) учитывается — маскированные шаги сохраняются точно, и в видео, и в аудио.
-- **Оконный режим** задаётся нодой `Tela H3 Context Windows` на конфиге:
-  - *off*: пропускает конфиг мимо без изменений, как будто ноды нет (настройки окон не добавляются).
-  - *comfy*: использует план окон H3 Tela (`context_length`/`context_overlap` в кадрах на сетке `17n+5`, с тем же снапом/шагом, что у Tela), но **в режиме запросов рендерит его как внешние окна**: отдельный запрос на окно, общий розыгрыш шума на всё видео, своё кондиционирование и обрезанные keyframes на окно, линейное смешивание видео и аудио по перекрытиям. **Ограничение:** режим запросов Tela не выполняет пошаговый MultiDiffusion — `window_blend` (`auto`/`average`/`pin`/`warmup`), `sequential_steps`, `carry_frames` и `window_rope` проверяются и пишутся в лог, но не применяются; настоящие пошаговые окна требуют поддержки окон в request-режиме Tela. `prefix_noise_aug` (0..0.5) передаётся движку. `split_cond` распределяет несколько кондиционеров (например, `Conditioning Combine`) по окнам по центру окна; `split_mode`: `blend` (линейное смешивание по всему ряду окон) или `cut` (жёсткая склейка на начале следующей области + 4-тиковый аудио-кроссфейд).
-  - *obvpm*: внешние окна с якорением по клипам на OBVPM joint-таймлайне (окно/оверлап в секундах, clip-shaped 5k+2 шагов, смена кондиционирования только по held head), обычные скользящие окна для обычного кондиционирования.
-  - *auto* (по умолчанию): `obvpm` при multi-clip joint-таблице, иначе `comfy`.
-  - Нода показывает только настройки выбранного типа (`off` — ничего, `auto` — обе группы).
-  - Без этой ноды сэмплер откатывается к старому авто-режиму: одно окно на клип для multi-clip joint-таймлайна; всё остальное — один запрос (в request-режиме нативная авто-оконность Tela по VRAM тоже не работает, поэтому для длинных клипов используйте Context Windows).
-- **Продолжение / extend**: опциональный вход `continue_latent` (настройки — `Tela H3 Continue`) закрепляет прошлый AV-латент как хвост или начало клипа, как `tela --extend`: жёсткий режим копирует его в чистый латент, пинит строки `noise_mask` (сетка видео `5+17k` / аудио `39+51k`, смещение кратно 17/51) и восстанавливает эти строки бит-в-бит даже после смешивания окон и обратного масштабирования частичных сигм; мягкий режим отправляет его keyframe'ом (любая длина/смещение). Конфликт с другими пинами — ошибка.
-- **Файлы AV-латента**: `Tela H3 Save AV Latent` / `Tela H3 Load AV Latent` пишут/читают `tela_av_latent_v1` safetensors (`video [24,T,H,W]`, опционально `audio [32,2,A]`) для `tela decode`, `--extend <latent>` и обмена латентами.
-- **Превью**: с подключённым декодером TAEH3 кадры каждого шага проигрываются как живая зацикленная анимация (APNG 128px) в превью прогресса сэмплера. Не подключено/обойдено — превью выключено (явно, а не по авто-умолчанию движка).
-- **Опции самодостаточны на каждый запуск**: каждый рендер начинается с `reset=on` (иначе движок объединяет опции `tela_set` с прошлым запуском, и переключатели вроде step-cache или старые LoRA «прилипают»).
-- **Применение LoRA**: fold на BF16/INT8 чекпоинтах; автоматически `:branch` на пред-квантованных self-contained W4A4/NVFP4 чекпоинтах (fold там запрещён). Плотные AdaLN-адаптеры на curve-form (pruned) чекпоинтах автоматически портируются в `.diff`/`.diff_b`, а метаданные ComfyUI (*.config) из портированных файлов вырезаются.
-- **Жизненный цикл VRAM**: handle движка кэшируется между рендерами (быстрые повторы). Кнопка ComfyUI *Unload model and cache* (и восстановление после OOM) закрывает его, освобождая веса движка без перезапуска ComfyUI; следующий рендер открывает движок заново.
-- **Без CFG**: у MiniMax H3 нет ручки CFG, поэтому виджета `cfg` нет. Поддерживаются T2VA, Ref2VA (`minimax_refs`) и FL2VA (`minimax_keyframes`).
-
-`quant_norm`, `attn_gate`, `mlp_gate`, `pdl` — **автоматические** фьюжны движка (опций для них нет, поэтому и виджетов нет).
+- Ноды TelaEngine работают как с H3 Studio, так и без неё.
+- H3 Studio — подпакет `h3studio/` внутри этого пака.
+- Реальные скриншоты всех 28 нод из ComfyUI лежат в [`docs/nodes/`](docs/nodes/).
+- Полные подсказки по каждому полю: [`docs/NODES.md`](docs/NODES.md). Руководство по интерфейсу Studio: [`h3studio/README.ru.md`](h3studio/README.ru.md).
 
 ## Установка
 
-1. **Движок — `python install.py`.** Запускать Python'ом ComfyUI из этой папки. Устанавливает `tela.dll` + CUDA/FFmpeg-зависимости в `bin/` (копирует из локальной установки Tela, если найдена, иначе скачивает последний GitHub-релиз с проверкой SHA256). Текущая целевая версия — Tela **v0.6.0** (ABI v5; формат request не менялся с PR #500): её Windows-сборки несут единый учёт RAM/VRAM, потоковый декод, исправления WDDM/NTFS и устойчивость загрузки H3/INT8-квантов. DLL Tela v0.6.0 требует три поставляемых codec-gazer DLL (`avcodec-59`, `avformat-59`, `avutil-57`) — `install.py` теперь копирует и их. Опции: `--download`, `--cuda cu134|cu128` (по умолчанию `cu134`; `cu128` — запасной для старых драйверов), `--source DIR`, `--dest DIR`, `--force`. Биндинг ищет сначала в `<node>/bin`; `TELA_DLL`/`TELA_BIN` или системная установка Tela — запасные варианты.
-2. **Корни моделей — автоматически.** Сэмплер передаёт корень моделей ComfyUI как `models=<root>`, поэтому чекпоинты/текстовый энкодер/VAE/LoRA находятся без переменных окружения. `COMFYUI_MODELS`/`TELA_MODELS` тоже работают (авто-`models=` тогда не добавляется); явный `models=` в `extra_options` имеет приоритет.
-3. **Декодер превью TAEH3 — автоматически.** Нода Preview при первом использовании скачивает `taeh3_decoder_int8.safetensors` (~10 МБ) с HuggingFace в `models/vae_approx`, если валидный TAEH3 не найден.
-4. Перезапустите ComfyUI. Ноды появляются в категории **tela**.
+1. В папке пака запусти Python'ом ComfyUI: `python install.py`. Скрипт положит `tela.dll` и нужные DLL в `bin/` (есть `--download`, `--source DIR`, `--force`).
+2. Модели берутся из обычных папок `models/`. Декодер превью `taeh3_decoder_int8.safetensors` может скачаться сам при первом использовании.
+3. Перезапусти ComfyUI — ноды появятся в категориях **tela** и **H3 Studio**.
 
-## Воркфлоу (`workflows/`)
+## Типичные графы
 
-- `tela_h3_ref2va_base.json` — базовый Ref2VA воркфлоу (UNETLoader-подсказка → Load Diffusion → LoRA Stack → Sampler → нативный декод → SaveVideo).
-- `obvpm_tela.json` / `obvpm_tela_ic_refiner.json` — таймлайн-воркфлоу OBVPM (ветки 2K + 2K IC refine).
+**Генерация через Tela**
 
-## Заметки и ограничения
+```text
+Tela H3 Load Diffusion -> Tela H3 Context Windows -> Tela H3 Sampler -> VAEDecode
+Tela Basic Scheduler / Sampler Selector / Preview подключаются к своим входам
+Tela H3 Continue -> Tela H3 Sampler (опционально, настройки extend/prepend)
+```
 
-- **Переход со старых воркфлоу**: у сэмплера больше нет встроенных виджетов `sampler_name` / `scheduler` / `steps` / `denoise` / `manual` / `sigmas`(текст) / `window_seconds` / `overlap_seconds`. Переподключите `Tela H3 Sampler`: `tela_sampler` (из Tela Sampler Selector или комбо), `sigmas` (из Tela Basic Scheduler или любой SIGMAS-ноды); окна перенесите в `Tela H3 Context Windows` между LoRA-стеком и сэмплером.
-- **Оконный режим в request-режиме**: Tela игнорирует опции движка `window-*` (в том числе переданные через `extra_options`) и не выполняет пошаговый MultiDiffusion. Окна `comfy` рендерятся как отдельные запросы-окна и смешиваются линейно по перекрытиям; `window_blend` pin/warmup, `sequential_steps`, `carry_frames` и `window_rope` не применяются. `prefix_noise_aug` передаётся в запросе (поддерживается Tela v0.6.0 и сборками с PR #499/#500); старые DLL могут отвергать запрос при ненулевом значении.
-- **Версия движка важна**: пак ориентирован на Tela **v0.6.0** (ABI v5; раскладка request не менялась с PR #500). v0.6.0 рекомендуется из-за единого учёта RAM/VRAM, потокового декода, исправлений Windows/WDDM/NTFS и загрузки H3/INT8-квантов. Некоторые опции также требуют свежих сборок (например, `step-cache=liteca` отвергается старым `tela.dll`). Если опция не распознаётся — обновите движок через `install.py --download --force` (или `--source DIR` из локальной сборки v0.6.0).
-- **Шум**: seed запроса управляет seeded torch RNG (воспроизводимо по seed, но не бит-в-бит с philox-потоком Tela).
-- **Петлевые склейки (wrap tie)**: циклическая склейка, где последний дубль держит первый клип в хвосте (`wrap_tie`), сэмплером специально не обрабатывается — две копии рефайнятся независимо, и детализация на стыке петли может прыгать.
-- **Изоляция падений**: сбой внутри `tela.dll` уронит ComfyUI вместе с собой.
-- **Лицензия**: Tela — BUSL-1.1 (бесплатно для личного использования / до \$1M выручки). Пак не распространяет Tela; `install.py` её скачивает.
+**Таймлайн H3 Studio**
+
+```text
+H3StudioTimeline -> H3StudioPlanConditioning -> H3StudioPlanSampler
+-> H3DecodeTakes -> H3AutoCut
+```
+
+
+![Редактор H3 Studio](docs/ui/editor.png)
+
+## Ноды
+
+### Базовые ноды TelaEngine
+
+| Скриншот | Нода и назначение | Входы → Выходы |
+|---|---|---|
+| <a href="docs/nodes/TelaH3LoadDiffusion.png"><img src="docs/nodes/TelaH3LoadDiffusion.png" width="220" alt="Tela H3 Load Diffusion"></a> | **Tela H3 Load Diffusion** (`TelaH3LoadDiffusion`)<br>Создаёт конфиг Tela: чекпоинт и опции движка. | **Входы:** `checkpoint` (модель), `quant` (`dit=int8/w4a8/w4a4/nvfp4/bf16`), `text_quant`, `spark` (sparse attention), `spark_topk`, `spark_warmup`, `spectral`, `qkv_chunk`, `swiglu_quant`, `cuda_graph`, `step_cache` (`off/reuse/tea/taylor/liteca`), `vram_budget` (например `8gb`), `extra_options`; опционально `model` (подсказка чекпоинта).<br>**Выход:** `tela` (`TELA_CONFIG`). |
+| <a href="docs/nodes/TelaH3LoadLoraStack.png"><img src="docs/nodes/TelaH3LoadLoraStack.png" width="220" alt="Tela H3 Load LoRA Stack"></a> | **Tela H3 Load LoRA Stack** (`TelaH3LoadLoraStack`)<br>Добавляет LoRA-строки в конфиг Tela. | **Входы:** `tela`, `loras` (строки: имя, сила, вкл).<br>**Выход:** `tela` (`TELA_CONFIG`). |
+| <a href="docs/nodes/TelaH3ContextWindows.png"><img src="docs/nodes/TelaH3ContextWindows.png" width="220" alt="Tela H3 Context Windows"></a> | **Tela H3 Context Windows** (`TelaH3ContextWindows`)<br>Окна для длинных латентов; без ноды или c `off` включаются авто-окна 5s/1.25s. | **Входы:** `tela`; `type`: `off` (bypass), `comfy` (`context_length`, `context_overlap`, `window_blend`, `sequential_steps`, `carry_frames`, `window_rope`, `prefix_noise_aug`, `split_cond`, `split_mode`), `obvpm` (`window_seconds`, `overlap_seconds`), `auto`, а также `single_pass` для H3 Studio (чанкинг по сегментам сохраняется, внутри сегмента чанкинга нет; single-pass на сегмент).<br>**Выход:** `tela` (`TELA_CONFIG`). |
+| <a href="docs/nodes/TelaH3Preview.png"><img src="docs/nodes/TelaH3Preview.png" width="220" alt="Tela H3 Preview"></a> | **Tela H3 Preview** (`TelaH3Preview`)<br>Живое превью шагов (опционально). | **Входы:** `tae` (`auto/off/decoder`), `fps`, `auto_download_if_missing`.<br>**Выход:** `TELA_PREVIEW`. |
+| <a href="docs/nodes/TelaBasicScheduler.png"><img src="docs/nodes/TelaBasicScheduler.png" width="220" alt="Tela Basic Scheduler"></a> | **Tela Basic Scheduler** (`TelaBasicScheduler`)<br>Строит обычный SIGMAS-график на AV-сетке H3. | **Входы:** `scheduler`, `steps`, `denoise`, `video_shift`.<br>**Выход:** `SIGMAS`. |
+| <a href="docs/nodes/TelaH3Sampler.png"><img src="docs/nodes/TelaH3Sampler.png" width="220" alt="Tela H3 Sampler"></a> | **Tela H3 Sampler** (`TelaH3Sampler`)<br>Денойзинг через Tela (замена KSampler). | **Входы:** `tela`, `positive` (CONDITIONING), `latent_image` (LATENT), `seed`, `tela_sampler` (имя), `sigmas` (SIGMAS), `video_shift`, `audio_shift`; опционально `preview`, `continue_latent`, `model_patch`, `controlnet_strength`, `controlnet_start_percent`, `controlnet_end_percent`, `control_latent`.<br>**Выход:** `LATENT` (очищенный видео+аудио латент). |
+| <a href="docs/nodes/TelaH3Continue.png"><img src="docs/nodes/TelaH3Continue.png" width="220" alt="Tela H3 Continue"></a> | **Tela H3 Continue** (`TelaH3Continue`)<br>Настройки `continue_latent` для extend/prepend-якоря. | **Входы:** `tela`, `side` (`tail/head`), `frames` (длина якоря), `at` (смещение), `audio` (захватывать и аудио), `soft` (мягкий keyframe вместо жёсткого lock).<br>**Выход:** `tela` (`TELA_CONFIG`). |
+| <a href="docs/nodes/TelaH3RefinerEncode.png"><img src="docs/nodes/TelaH3RefinerEncode.png" width="220" alt="Tela H3 2K IC Refiner Encode"></a> | **Tela H3 2K IC Refiner Encode** (`TelaH3RefinerEncode`)<br>Готовит 2K/IC refine: апскейл и in-context кондиционирование по клипам. | **Входы:** `latent`, `megapixels` (целевой MP), `debug`, `clip`, `video_vae`, `prompt`; опционально `layout` (раскладка join), `upscale_model`, `mods` (RefMods).<br>**Выходы:** `conditioning`, `latent` (увеличенный), `layout`. |
+| <a href="docs/nodes/TelaH3LatentInfo.png"><img src="docs/nodes/TelaH3LatentInfo.png" width="220" alt="Tela H3 Latent Info"></a> | **Tela H3 Latent Info** (`TelaH3LatentInfo`)<br>Показывает кадры/ширину/высоту латента. | **Входы:** `latent`, `megapixels` (целевой размер; 0 = без изменений).<br>**Выходы:** `frames`, `width`, `height`, `width_megapixels`, `height_megapixels`. |
+| <a href="docs/nodes/TelaH3SaveAVLatent.png"><img src="docs/nodes/TelaH3SaveAVLatent.png" width="220" alt="Tela H3 Save AV Latent"></a> | **Tela H3 Save AV Latent** (`TelaH3SaveAVLatent`)<br>Сохраняет AV-латент в `tela_av_latent_v1`. | **Входы:** `latent`, `path`.<br>**Выход:** `path` (записанный файл). |
+| <a href="docs/nodes/TelaH3LoadAVLatent.png"><img src="docs/nodes/TelaH3LoadAVLatent.png" width="220" alt="Tela H3 Load AV Latent"></a> | **Tela H3 Load AV Latent** (`TelaH3LoadAVLatent`)<br>Загружает AV-латент, например для `continue_latent`. | **Вход:** `path`.<br>**Выход:** `LATENT`. |
+| <a href="docs/nodes/TelaSamplerSelector.png"><img src="docs/nodes/TelaSamplerSelector.png" width="220" alt="Tela Sampler Selector"></a> | **Tela Sampler Selector** (`TelaSamplerSelector`)<br>Выбор имени сэмплера Tela. | **Вход:** `sampler_name`.<br>**Выход:** `tela_sampler` (COMBO). |
+| <a href="docs/nodes/TelaSchedulerSelector.png"><img src="docs/nodes/TelaSchedulerSelector.png" width="220" alt="Tela Scheduler Selector"></a> | **Tela Scheduler Selector** (`TelaSchedulerSelector`)<br>Выбор имени планировщика. | **Вход:** `scheduler`.<br>**Выход:** `scheduler` (COMBO). |
+
+### Ноды refine (работают без Studio)
+
+| Скриншот | Нода и назначение | Входы → Выходы |
+|---|---|---|
+| <a href="docs/nodes/TelaH3JointLatent.png"><img src="docs/nodes/TelaH3JointLatent.png" width="220" alt="Tela H3 Joint Latent"></a> | **Tela H3 Joint Latent** (`TelaH3JointLatent`)<br>Склеивает сохранённые бандлы Studio, тейки или обычные видео в один латент на непрерывный сегмент. | **Входы:** `sequence` (пути, по одному на строку); опционально `vae`, `audio_vae` (для сырых видео), `width`, `height` (целевой размер).<br>**Выходы:** `latent`, `layout` (`OBVPM_H3_JOINT`). |
+| <a href="docs/nodes/TelaH3JointConditioning.png"><img src="docs/nodes/TelaH3JointConditioning.png" width="220" alt="Tela H3 Joint Conditioning"></a> | **Tela H3 Joint Conditioning** (`TelaH3JointConditioning`)<br>Загружает `.cond` по клипам для joint-раскладки. | **Вход:** `layout`; опционально `clip`, `prompt` (запасной промпт, если у клипа нет `.cond`).<br>**Выход:** `conditioning`. |
+| <a href="docs/nodes/TelaH3JointAudioMask.png"><img src="docs/nodes/TelaH3JointAudioMask.png" width="220" alt="Tela H3 Joint Audio Mask"></a> | **Tela H3 Joint Audio Mask** (`TelaH3JointAudioMask`)<br>Удерживает аудио, пока перерисовывается картинка. | **Входы:** `latent`, `audio_denoise` (0 = сохранить аудио).<br>**Выход:** `latent` (с аудио-маской). |
+| <a href="docs/nodes/TelaH3JointRender.png"><img src="docs/nodes/TelaH3JointRender.png" width="220" alt="Tela H3 Joint Render"></a> | **Tela H3 Joint Render** (`TelaH3JointRender`)<br>Декодирует refined-латент(ы) и собирает сегменты в один MP4. | **Входы:** `samples`, `vae`, `audio_vae`, `base_folder`, `filename_prefix`, `crf`, `window_seconds`; опционально `layout`, `source_audio` (взять исходное аудио вместо сэмплированного).<br>**Выход:** `path`. |
+| <a href="docs/nodes/TelaH3EncodeVideo.png"><img src="docs/nodes/TelaH3EncodeVideo.png" width="220" alt="Tela H3 Video Encoder"></a> | **Tela H3 Video Encoder** (`TelaH3EncodeVideo`)<br>Кодирует обычное видео в H3 AV-латент + раскладку одного клипа. | **Входы:** `video_path`, `vae`, `audio_vae`; опционально `width`, `height` (0 = авто).<br>**Выходы:** `latent`, `layout`, `frames`. |
+
+### Ноды H3 Studio
+
+| Скриншот | Нода и назначение | Входы → Выходы |
+|---|---|---|
+| <a href="docs/nodes/H3StudioTimeline.png"><img src="docs/nodes/H3StudioTimeline.png" width="220" alt="H3 Studio Timeline"></a> | **H3 Studio Timeline** (`H3StudioTimeline`)<br>Редактор таймлайна и планировщик. Один prompt-клип = один таск. | **Входы:** `timeline_data` (JSON таймлайна), `width`, `height`, `base_folder`, `filename_prefix`, `overlap_frames`.<br>**Выходы:** `plan` (`H3_PLAN`), `plan_json`. |
+| <a href="docs/nodes/H3StudioPlanConditioning.png"><img src="docs/nodes/H3StudioPlanConditioning.png" width="220" alt="H3 Studio Plan Conditioning"></a> | **H3 Studio Plan Conditioning** (`H3StudioPlanConditioning`)<br>Готовит латенты, гайды, аудио и референсы для каждого таска плана. | **Входы:** `plan`, `clip`, `vae`, `audio_vae`.<br>**Выход:** `prepared` (`H3_PREP`). |
+| <a href="docs/nodes/H3StudioPlanSampler.png"><img src="docs/nodes/H3StudioPlanSampler.png" width="220" alt="H3 Studio Plan Sampler"></a> | **H3 Studio Plan Sampler** (`H3StudioPlanSampler`)<br>Выполняет подготовленные таски по одному сегменту: core или Tela. | **Входы:** `prepared`; `controlnet_strength`, `controlnet_start_percent`, `controlnet_end_percent`; опционально `model`, `model_patch`, `tela`, `preview`, `sampling`.<br>**Выходы:** `sequence` (бандлы латентов), `count`, `plan` (JSON-отчёт). |
+| <a href="docs/nodes/H3DecodeTakes.png"><img src="docs/nodes/H3DecodeTakes.png" width="220" alt="H3 Decode Takes"></a> | **H3 Decode Takes** (`H3DecodeTakes`)<br>Декодирует бандлы латентов в обрезанные MP4-тейки + sidecar'ы. | **Входы:** `sequence`; опционально `vae`, `audio_vae`, `model`, `clip` (face refine), `color_lock` (`chain/off`).<br>**Выходы:** `sequence` (пути MP4), `count`, `plan`. |
+| <a href="docs/nodes/H3AutoCut.png"><img src="docs/nodes/H3AutoCut.png" width="220" alt="H3 AutoCut"></a> | **H3 AutoCut** (`H3AutoCut`)<br>Собирает декодированные тейки в финальный бесшовный MP4. | **Входы:** `sequence`, `base_folder`, `filename`, `crf`; опционально `level_lock`, `level_lock_frames`, `level_lock_flicker`, `level_lock_local`, `crossfade`, `crossfade_frames`, `audio_declick`.<br>**Выход:** `path` (итоговый MP4). |
+
+## Полезно знать
+
+- **VRAM и окна:** без ноды Context Windows (или при `off`-bypass) длинные латенты автоматически рендерятся окнами 5s/1.25s. Step/ref-кэши (`liteca`, `reuse`, `ref-cache`) в многовиндовом рендере отключаются, как и в самой Tela.
+- **Тейки Studio липкие:** правка промпта/настроек не перезаписывает готовый тейк; используй `Delete generation` или `Regenerate selected`.
+- **Версия движка:** пак рассчитан на Tela **v0.6.0** (ABI v5). Если опция не принимается — обнови через `install.py --download --force`.
+- **Лицензия:** Tela — BUSL-1.1 (бесплатно для личного использования и до $1M оборота); пак её скачивает, а не распространяет.
 
 ## Файлы
 
-- `nodes.py` — все ноды (лоадер, LoRA-стек, сэмплер, continue, save/load AV-латента, превью, refiner encode, селекторы, latent info).
-- `av_latent.py` — чтение/запись/нарезка `tela_av_latent_v1` + хелперы сетки H3.
-- `tela_binding.py` — ctypes-зеркало `engine.h` (ABI v5), кэш движка, проверка размеров структур, проводка прогресса/превью.
-- `tela_request.py` — синтез `request.safetensors` для DiT Tela (раскладка/позиции/патчи/шум/сигмы) из тензоров ComfyUI.
-- `windowing.py` — планирование окон и смешивание (план окон движка Tela + математика кадров OBVPM).
-- `adaln_port.py` — портирование dense→curve AdaLN LoRA в базис `adaln_t_table` чекпоинта.
-- `install.py` — установка движка Tela в `<node>/bin`.
-- `__init__.py` — `comfy_entrypoint`, мягкая проверка движка, хук выгрузки VRAM.
-- `docs/NODES.md` — полный справочник по нодам (EN).
-- `README.md` — описание (EN).
+- `nodes.py` — базовые ноды Tela (лоадеры, сэмплер, превью, планировщик, селекторы, save/load латента, refiner encode).
+- `joint_core.py`, `joint_nodes.py` — независимые ноды refine.
+- `h3studio/` — таймлайн H3 Studio, планировщик/сэмплер/декодер, веб-интерфейс, воркфлоу и тесты.
+- `docs/nodes/` — скриншоты нод.
+- `docs/NODES.md` — подробный справочник по полям.
+- `workflows/` — готовые воркфлоу.

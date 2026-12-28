@@ -3529,7 +3529,7 @@
       ],
       "widgets_values": [
         2,
-        "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        "minimax\\turbo\\pika_h3_flex_fl2va_comfy_bf16.safetensors",
         1,
         true,
         "minimax\\usecase\\minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors",
@@ -3538,7 +3538,7 @@
       ],
       "widgets_values_named": {
         "loras": 2,
-        "loras.0.lora_name": "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        "loras.0.lora_name": "minimax\\turbo\\pika_h3_flex_fl2va_comfy_bf16.safetensors",
         "loras.0.strength": 1,
         "loras.0.enabled": true,
         "loras.1.lora_name": "minimax\\usecase\\minimax_h3_open_regenerate_2k_refiner_rank_16_bf16.safetensors",
@@ -4077,6 +4077,18 @@
           "shape": 7,
           "type": "LATENT",
           "link": null
+        },
+        {
+          "name": "model_patch",
+          "shape": 7,
+          "type": "MODEL_PATCH",
+          "link": null
+        },
+        {
+          "name": "control_latent",
+          "shape": 7,
+          "type": "LATENT",
+          "link": null
         }
       ],
       "outputs": [
@@ -4169,6 +4181,18 @@
         },
         {
           "name": "continue_latent",
+          "shape": 7,
+          "type": "LATENT",
+          "link": null
+        },
+        {
+          "name": "model_patch",
+          "shape": 7,
+          "type": "MODEL_PATCH",
+          "link": null
+        },
+        {
+          "name": "control_latent",
           "shape": 7,
           "type": "LATENT",
           "link": null
@@ -4329,13 +4353,13 @@
       ],
       "widgets_values": [
         1,
-        "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        "minimax\\turbo\\pika_h3_flex_ref2va_comfy_bf16.safetensors",
         1,
         true
       ],
       "widgets_values_named": {
         "loras": 1,
-        "loras.0.lora_name": "minimax\\turbo\\minimax_h3_ref2v_turbo_silver_dareties_comfy_full_v2.safetensors",
+        "loras.0.lora_name": "minimax\\turbo\\pika_h3_flex_ref2va_comfy_bf16.safetensors",
         "loras.0.strength": 1,
         "loras.0.enabled": true
       }
@@ -4942,8 +4966,8 @@
         4250
       ],
       "size": [
-        270.8189453125,
-        106
+        280,
+        110
       ],
       "flags": {},
       "order": 42,
@@ -5456,6 +5480,14 @@
       "COMBO"
     ],
     [
+      4197,
+      2105,
+      0,
+      2071,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
       3166,
       1660,
       0,
@@ -5688,6 +5720,14 @@
       "TELA_CONFIG"
     ],
     [
+      4196,
+      1400,
+      0,
+      2105,
+      0,
+      "TELA_CONFIG"
+    ],
+    [
       2209,
       751,
       1,
@@ -5790,22 +5830,6 @@
       2071,
       6,
       "TELA_PREVIEW"
-    ],
-    [
-      4196,
-      1400,
-      0,
-      2105,
-      0,
-      "TELA_CONFIG"
-    ],
-    [
-      4197,
-      2105,
-      0,
-      2071,
-      0,
-      "TELA_CONFIG"
     ]
   ],
   "floatingLinks": [
@@ -8642,7 +8666,7 @@
   },
   "config": {},
   "extra": {
-    "frontendVersion": "1.62.3",
+    "frontendVersion": "1.62.4",
     "VHS_latentpreview": false,
     "VHS_latentpreviewrate": 0,
     "VHS_MetadataImage": true,
@@ -8673,10 +8697,10 @@
     "ue_links": [],
     "links_added_by_ue": [],
     "ds": {
-      "scale": 0.4129028893230109,
+      "scale": 0.45419317825531225,
       "offset": [
-        2917.1002466283066,
-        -3338.417437770137
+        949.6824061702328,
+        -2967.902699737907
       ]
     },
     "linkExtensions": []
