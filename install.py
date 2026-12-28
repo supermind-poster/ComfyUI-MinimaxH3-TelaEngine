@@ -79,7 +79,6 @@ def local_install_dirs() -> list[Path]:
     dirs += [
         home / "AppData" / "Local" / "tela" / "bin",
         home / ".tela" / "bin",
-        Path("tela/bin"),
     ]
     return [d for d in dirs if d.is_dir() and (d / "tela.dll").is_file()]
 

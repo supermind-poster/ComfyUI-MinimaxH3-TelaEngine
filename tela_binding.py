@@ -45,7 +45,6 @@ _DEFAULT_BIN_CANDIDATES = (
     Path(os.environ.get("TELA_BIN", "")),
     Path.home() / "AppData" / "Local" / "tela" / "bin",
     Path.home() / ".tela" / "bin",
-    Path("tela/bin"),
 )
 
 

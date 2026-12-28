@@ -172,7 +172,7 @@ def control_flags(raw_ctrl):
 def _clean_path(v):
     """Trim whitespace and Windows 'Copy as path' surrounding quotes.
 
-    Pasted paths like '"C:\\dir\\clip.mp4"' are valid-looking strings but make
+    Pasted paths like '"my dir/clip.mp4"' are valid-looking strings but make
     PyAV/PIL open fail. Clean them once at normalization so preview, decode
     and cache keys all see the real filesystem path.
     """
