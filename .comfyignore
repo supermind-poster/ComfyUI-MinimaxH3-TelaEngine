@@ -1,0 +1,7 @@
+# Left out of the Comfy Registry package: docs, tests and CI files.
+docs/
+h3studio/docs/
+h3studio/tests/
+.github/
+__pycache__/
+*.pyc
