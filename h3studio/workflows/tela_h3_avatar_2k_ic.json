@@ -1,5 +1,5 @@
 {
-  "last_node_id": 23,
+  "last_node_id": 26,
   "last_link_id": 66,
   "nodes": [
     {
@@ -2053,6 +2053,28 @@
         "crossfade_frames": 0,
         "audio_declick": false
       }
+    },
+    {
+      "id": 26,
+      "type": "TelaH3EngineInstaller",
+      "pos": [
+        600,
+        470
+      ],
+      "size": [
+        340,
+        170
+      ],
+      "flags": {},
+      "order": 27,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "TelaH3EngineInstaller"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
     }
   ],
   "links": [

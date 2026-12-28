@@ -298,7 +298,9 @@ function buildTakeEdl(st, manifestTakes) {
     for (let i = 1; i < clipData.length; i++) {
         const child = clipData[i], parent = clipData[i - 1];
         const clip = child.clip;
-        if (String(clip.join || "cut") !== "extend") continue;
+        const effectiveExtend = String(clip.join || "cut") === "extend" ||
+            String(child.take.chain_kind || "") === "extend";
+        if (!effectiveExtend) continue;
         if (!child.parts.length || !child.segs.length || !parent.segs.length) continue;
         const firstPart = child.parts[0];
         if (int(firstPart.start, 0) !== 0) continue;
@@ -8667,5 +8669,280 @@ app.registerExtension({
             window.addEventListener("keyup", () => setTimeout(tick, 30), true);
             setTimeout(tick, 150);
         }
+    },
+});
+
+
+// ---- Tela Engine Installer node -------------------------------------------
+// No inputs/outputs: a standalone utility card placed in every Tela workflow.
+// Buttons run install.py in the background and poll /tela/installer/status.
+const TELA_INSTALLER_API = "/tela/installer";
+let telaInstallerCssDone = false;
+
+function ensureTelaInstallerCss() {
+    if (telaInstallerCssDone) return;
+    telaInstallerCssDone = true;
+    const st = document.createElement("style");
+    st.id = "tela-installer-css";
+    st.textContent = `
+.telainst-card { display:flex!important; flex-direction:column; gap:6px; width:100%; height:100%; box-sizing:border-box; padding:8px 9px; background:linear-gradient(180deg,#141b24,#0f141b); border:1px solid #273445; border-radius:10px; font:11px/1.3 "Segoe UI",system-ui,sans-serif; color:#dbe4ee; user-select:none; overflow:hidden; }
+.telainst-head { display:flex; align-items:center; gap:6px; min-width:0; }
+.telainst-dot { width:8px; height:8px; border-radius:50%; background:#fbbf24; flex:0 0 auto; box-shadow:0 0 0 2px rgba(251,191,36,.12); }
+.telainst-title { font-weight:700; font-size:11px; letter-spacing:.02em; color:#dbe4ee; white-space:nowrap; }
+.telainst-state { margin-left:auto; font-weight:700; font-size:11px; color:#fbbf24; white-space:nowrap; }
+.telainst-detail { color:#9fb0c4; font-size:11px; line-height:1.35; min-height:30px; max-height:30px; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; word-break:break-word; }
+.telainst-track { height:9px; flex:0 0 auto; border-radius:999px; background:#0b1017; border:1px solid #273445; overflow:hidden; }
+.telainst-fill { height:100%; width:0%; border-radius:999px; background:linear-gradient(90deg,#2563eb,#60a5fa); transition:width .18s ease; }
+.telainst-fill.done { background:linear-gradient(90deg,#15803d,#4ade80); }
+.telainst-fill.err { background:linear-gradient(90deg,#b91c1c,#f87171); }
+.telainst-actions { display:flex; align-items:center; gap:5px; min-width:0; }
+.telainst-actions .h3tl-btn { height:26px; padding:2px 7px; font-size:10px; flex:0 0 auto; }
+.telainst-cuda { height:26px!important; padding:2px 4px!important; font-size:10px; flex:1 1 auto; min-width:58px; max-width:104px; }
+`;
+    document.head.appendChild(st);
+}
+
+function fmtInstallerSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+    return Math.round(n) + " B";
+}
+
+function telaInstallerPhaseLabel(phase) {
+    switch (String(phase || "").toLowerCase()) {
+        case "starting": return "Starting";
+        case "resolving": return "Resolving";
+        case "downloading": return "Downloading";
+        case "verifying": return "Verifying";
+        case "extracting": return "Extracting";
+        case "copying": return "Copying";
+        case "done": return "Finishing";
+        default: return "Installing";
+    }
+}
+
+function buildTelaInstaller(node) {
+    try { ensureTimelineEditorCss(); } catch (e) { /* ignore */ }
+    ensureTelaInstallerCss();
+    const card = mkEl("div");
+    card.className = "telainst-card";
+    const head = mkEl("div");
+    head.className = "telainst-head";
+    const dot = mkEl("span");
+    dot.className = "telainst-dot";
+    const title = mkEl("span", "", "Tela engine");
+    title.className = "telainst-title";
+    const stateEl = mkEl("span", "", "Checking…");
+    stateEl.className = "telainst-state";
+    head.append(dot, title, stateEl);
+    const detail = mkEl("div", "", "Checking installed engine…");
+    detail.className = "telainst-detail";
+    const track = mkEl("div");
+    track.className = "telainst-track";
+    const fill = mkEl("div");
+    fill.className = "telainst-fill";
+    track.append(fill);
+    const actions = mkEl("div");
+    actions.className = "telainst-actions";
+    const btnInstall = mkBtn("Install Tela", "Run install.py: copies a local Tela install if found, otherwise downloads the latest release.");
+    btnInstall.classList.add("primary");
+    const btnForce = mkBtn("--force reinstall", "Run install.py --download --force: replaces bin/ with the latest Tela release.");
+    btnForce.classList.add("warn");
+    const cudaSel = mkSelect([["cu134", "CUDA 13.4 · cu134"], ["cu128", "CUDA 12.8 · cu128"]]);
+    cudaSel.classList.add("telainst-cuda");
+    cudaSel.title = "CUDA build to download with install.py --cuda (use cu128 for older drivers).";
+    cudaSel.onpointerdown = (e) => e.stopPropagation();
+    cudaSel.onmousedown = (e) => e.stopPropagation();
+    actions.append(btnInstall, btnForce, cudaSel);
+    card.append(head, detail, track, actions);
+
+    const widget = node.addDOMWidget("tela_engine_installer", "div", card, { hideOnZoom: false });
+    widget.serialize = false;
+    if (widget.options) widget.options.serialize = false;
+    widget.computeLayoutSize = () => ({ minHeight: 125, minWidth: 330 });
+    try {
+        const sw = Number(node.size?.[0]) || 0;
+        const sh = Number(node.size?.[1]) || 0;
+        if (sw < 340 || sh < 170) node.setSize([Math.max(360, sw), Math.max(170, sh)]);
+    } catch (e) { /* ignore */ }
+
+    let alive = true;
+    let timer = null;
+    let refreshing = false;
+    let lastBusy = false;
+    let lastStatus = null;
+
+    function applyStatus(st) {
+        if (!st || typeof st !== "object") return;
+        lastStatus = st;
+        const busy = !!st.busy;
+        const installed = !!st.installed;
+        const phase = String(st.phase || "idle");
+        const error = phase === "error" || st.ok === false;
+        const pct = clamp(Number(st.percent) || 0, 0, 100);
+        lastBusy = busy;
+
+        let stateText = "Not installed";
+        let stateColor = "#fbbf24";
+        let fillClass = "telainst-fill";
+        if (busy) {
+            stateText = telaInstallerPhaseLabel(phase) + " " + Math.round(pct) + "%";
+            stateColor = "#60a5fa";
+        } else if (error) {
+            stateText = "Error";
+            stateColor = "#f87171";
+            fillClass += " err";
+        } else if (installed) {
+            stateText = "Installed";
+            stateColor = "#34d399";
+            fillClass += " done";
+        }
+        stateEl.textContent = stateText;
+        stateEl.style.color = stateColor;
+        dot.style.background = stateColor;
+
+        let text = "";
+        if (busy) {
+            text = st.message || (telaInstallerPhaseLabel(phase) + "…");
+        } else if (error) {
+            text = st.message || "Install failed";
+        } else if (installed) {
+            const parts = [];
+            if (st.dll_count) parts.push(st.dll_count + " DLL" + (st.dll_count === 1 ? "" : "s"));
+            if (st.total_bytes) parts.push(fmtInstallerSize(st.total_bytes));
+            if (st.bin_dir) parts.push(st.bin_dir);
+            text = parts.length ? parts.join(" · ") : "Tela engine ready";
+        } else {
+            text = "Click Install Tela. Expected: " + (st.bin_dir || "bin/tela.dll");
+        }
+        detail.textContent = text;
+        detail.style.color = error ? "#fca5a5" : (busy ? "#cbd5e1" : "");
+
+        let width = pct;
+        if (!busy && !error && installed) width = 100;
+        if (!busy && !error && !installed) width = 0;
+        fill.style.width = width.toFixed(1) + "%";
+        fill.className = fillClass;
+
+        btnInstall.disabled = busy || installed;
+        btnForce.disabled = busy;
+        cudaSel.disabled = busy;
+        const logs = Array.isArray(st.log) ? st.log.slice(-8) : [];
+        card.title = logs.length ? logs.join("\n") : "";
+    }
+
+    async function refreshStatus(showError = false) {
+        if (refreshing) return;
+        refreshing = true;
+        try {
+            const res = await api.fetchApi(TELA_INSTALLER_API + "/status?t=" + Date.now());
+            if (!res.ok) throw new Error("HTTP " + res.status);
+            applyStatus(await res.json());
+        } catch (e) {
+            if (showError || !lastStatus) {
+                stateEl.textContent = "Unavailable";
+                stateEl.style.color = "#f87171";
+                dot.style.background = "#f87171";
+                detail.textContent = "Installer backend unavailable — restart ComfyUI after updating the pack.";
+                detail.style.color = "#fca5a5";
+            }
+        } finally {
+            refreshing = false;
+        }
+    }
+
+    async function startInstall(force) {
+        if (lastBusy) return;
+        btnInstall.disabled = true;
+        btnForce.disabled = true;
+        cudaSel.disabled = true;
+        stateEl.textContent = force ? "Starting reinstall…" : "Starting…";
+        stateEl.style.color = "#60a5fa";
+        detail.style.color = "#cbd5e1";
+        detail.textContent = force ? "Preparing --force reinstall…" : "Starting install.py…";
+        try {
+            const res = await api.fetchApi(TELA_INSTALLER_API + "/start", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    force: !!force,
+                    cuda: cudaSel.value || "cu134",
+                }),
+            });
+            let data = null;
+            try { data = await res.json(); } catch (e) { data = null; }
+            if (!res.ok) {
+                const msg = (data && (data.error || data.message)) || ("HTTP " + res.status);
+                lastBusy = false;
+                stateEl.textContent = "Error";
+                stateEl.style.color = "#f87171";
+                detail.textContent = msg;
+                detail.style.color = "#fca5a5";
+                btnInstall.disabled = !!(lastStatus && lastStatus.installed);
+                btnForce.disabled = false;
+                cudaSel.disabled = false;
+                return;
+            }
+            if (data && typeof data === "object") applyStatus(data);
+            await refreshStatus(true);
+            if (alive) {
+                clearTimeout(timer);
+                timer = setTimeout(poll, 250);
+            }
+        } catch (e) {
+            lastBusy = false;
+            stateEl.textContent = "Error";
+            stateEl.style.color = "#f87171";
+            detail.textContent = String(e && e.message ? e.message : e);
+            detail.style.color = "#fca5a5";
+            btnInstall.disabled = false;
+            btnForce.disabled = false;
+            cudaSel.disabled = false;
+        }
+    }
+
+    btnInstall.onclick = () => startInstall(false);
+    btnForce.onclick = () => startInstall(true);
+
+    async function poll() {
+        if (!alive) return;
+        await refreshStatus();
+        if (!alive) return;
+        timer = setTimeout(poll, lastBusy ? 350 : 2000);
+    }
+
+    node.__tela_installer = {
+        refresh: () => refreshStatus(true),
+        status: () => lastStatus,
+        dispose: () => {
+            alive = false;
+            clearTimeout(timer);
+        },
+    };
+    poll();
+}
+
+app.registerExtension({
+    name: "tela.engine_installer",
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name !== "TelaH3EngineInstaller") return;
+        const onNodeCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function () {
+            const r = onNodeCreated?.apply(this, arguments);
+            try { buildTelaInstaller(this); } catch (err) { console.error("[tela-installer] widget build FAILED:", err); }
+            return r;
+        };
+        const onConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function () {
+            const r = onConfigure?.apply(this, arguments);
+            try { this.__tela_installer?.refresh(); } catch (err) { /* ignore */ }
+            return r;
+        };
+        const onRemoved = nodeType.prototype.onRemoved;
+        nodeType.prototype.onRemoved = function () {
+            try { this.__tela_installer?.dispose?.(); } catch (err) { /* ignore */ }
+            return onRemoved?.apply(this, arguments);
+        };
     },
 });

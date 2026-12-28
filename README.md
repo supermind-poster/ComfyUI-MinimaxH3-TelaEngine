@@ -6,14 +6,16 @@ MiniMax H3 in ComfyUI: the **Tela C++/CUDA engine** inside the normal graph, the
 
 - TelaEngine nodes run with or without H3 Studio.
 - H3 Studio is the `h3studio/` subpackage included in this pack.
-- Real ComfyUI screenshots of all 28 nodes live in [`docs/nodes/`](docs/nodes/).
+- Real ComfyUI screenshots of the nodes live in [`docs/nodes/`](docs/nodes/).
 - Full field-by-field tooltips: [`docs/NODES.md`](docs/NODES.md). Studio UI guide: [`h3studio/README.md`](h3studio/README.md).
 
 ## Install
 
-1. Run with ComfyUI's Python from this folder: `python install.py`. It puts `tela.dll` and its runtime DLLs into `bin/` (or use `--download`, `--source DIR`, `--force`).
-2. Models resolve from ComfyUI's normal `models/` folders automatically. Preview decoder `taeh3_decoder_int8.safetensors` can be downloaded automatically on first use.
-3. Restart ComfyUI. Nodes appear under **tela** and **H3 Studio**.
+1. Install the pack and restart ComfyUI. Nodes appear under **tela** and **H3 Studio**.
+2. Open any Tela workflow and use the **Tela H3 Engine Installer** node: click **Install Tela** (download/install progress is shown in the node) or **--force reinstall** to replace the engine with the latest release. Pick `cu134` / `cu128` in the node if needed — no terminal required.
+3. Models resolve from ComfyUI's normal `models/` folders automatically; the preview decoder `taeh3_decoder_int8.safetensors` downloads on first use.
+
+CLI fallback: run `python install.py` from this folder (`python install.py --download --force` to reinstall or update).
 
 ## Typical graphs
 

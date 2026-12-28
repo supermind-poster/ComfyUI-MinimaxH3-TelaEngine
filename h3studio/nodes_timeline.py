@@ -4569,16 +4569,27 @@ def _write_take_cuts_sidecar(base_folder, state, tasks):
     """Persist current take cuts next to the project for H3DecodeTakes."""
     import hashlib
     by_pid = {}
+    task_by_pid = {}
     for t in tasks or []:
         pid = str(t.get("prompt_id") or "")
         rel = str(t.get("latent_rel") or "")
         if pid and (pid not in by_pid or rel):
             by_pid[pid] = rel
+        if pid and pid not in task_by_pid:
+            task_by_pid[pid] = t
     prompts = []
     for clip in (state or {}).get("prompts") or []:
         pid = str(clip.get("id") or "")
         parts = clip.get("take_parts")
         gl = clip.get("gen_length")
+        join_val = str(clip.get("join") or "cut")
+        prepend_val = bool(clip.get("prepend"))
+        task = task_by_pid.get(pid)
+        if isinstance(task, dict):
+            if "chain_kind" in task:
+                join_val = "extend" if str(task.get("chain_kind") or "") == "extend" else "cut"
+            if "prepend" in task:
+                prepend_val = bool(task.get("prepend"))
         prompts.append({
             "id": pid,
             "label": clip.get("label"),
@@ -4586,7 +4597,8 @@ def _write_take_cuts_sidecar(base_folder, state, tasks):
             "end": int(clip.get("end", 0) or 0),
             "length": int(clip.get("length", 0) or 0),
             "gen_length": int(gl if gl is not None else (clip.get("length") or 0)),
-            "join": str(clip.get("join") or "cut"),
+            "join": join_val,
+            "prepend": prepend_val,
             "take_parts": None if parts is None else [dict(p) for p in parts],
             "latent_rel": by_pid.get(pid, ""),
         })

@@ -6,14 +6,16 @@ MiniMax H3 в ComfyUI: движок **Tela C++/CUDA** прямо внутри о
 
 - Ноды TelaEngine работают как с H3 Studio, так и без неё.
 - H3 Studio — подпакет `h3studio/` внутри этого пака.
-- Реальные скриншоты всех 28 нод из ComfyUI лежат в [`docs/nodes/`](docs/nodes/).
+- Реальные скриншоты нод из ComfyUI лежат в [`docs/nodes/`](docs/nodes/).
 - Полные подсказки по каждому полю: [`docs/NODES.md`](docs/NODES.md). Руководство по интерфейсу Studio: [`h3studio/README.ru.md`](h3studio/README.ru.md).
 
 ## Установка
 
-1. В папке пака запусти Python'ом ComfyUI: `python install.py`. Скрипт положит `tela.dll` и нужные DLL в `bin/` (есть `--download`, `--source DIR`, `--force`).
-2. Модели берутся из обычных папок `models/`. Декодер превью `taeh3_decoder_int8.safetensors` может скачаться сам при первом использовании.
-3. Перезапусти ComfyUI — ноды появятся в категориях **tela** и **H3 Studio**.
+1. Установи пак и перезапусти ComfyUI — ноды появятся в категориях **tela** и **H3 Studio**.
+2. Открой любой Tela-воркфлоу и найди ноду **Tela H3 Engine Installer**: нажми **Install Tela** (прогресс загрузки/установки виден прямо в ноде) или **--force reinstall**, чтобы заменить движок последним релизом. При необходимости выбери `cu134` / `cu128` в самой ноде — терминал не нужен.
+3. Модели берутся из обычных папок `models/`; декодер превью `taeh3_decoder_int8.safetensors` скачивается при первом использовании.
+
+Вручную из терминала: `python install.py` в папке пака (`python install.py --download --force` — переустановить или обновить).
 
 ## Типичные графы
 

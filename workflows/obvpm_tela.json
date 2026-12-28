@@ -1,7 +1,7 @@
 {
   "id": "32930004-776e-4642-92b2-d8d73c8373c0",
   "revision": 0,
-  "last_node_id": 2101,
+  "last_node_id": 2102,
   "last_link_id": 4189,
   "nodes": [
     {
@@ -5115,6 +5115,28 @@
         "type.window_seconds": 5,
         "type.overlap_seconds": 1.25
       }
+    },
+    {
+      "id": 2102,
+      "type": "TelaH3EngineInstaller",
+      "pos": [
+        -900,
+        3460
+      ],
+      "size": [
+        340,
+        170
+      ],
+      "flags": {},
+      "order": 78,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "TelaH3EngineInstaller"
+      },
+      "widgets_values": [],
+      "widgets_values_named": {}
     }
   ],
   "links": [

@@ -166,6 +166,16 @@ would otherwise turn preview on by itself.
 
 ---
 
+## Tela H3 Engine Installer (`TelaH3EngineInstaller`)
+
+Standalone visual installer card included in every Tela workflow. It has no inputs or outputs and is not connected to anything: use its buttons directly on the canvas.
+
+- **Install Tela** — runs `install.py` (copies a local Tela install if found, otherwise downloads the latest GitHub release) and shows live progress/state in the node.
+- **--force reinstall** — runs `install.py --download --force`, replacing `bin/` with the latest release.
+- **CUDA selector** — `cu134` (default) or `cu128`.
+
+The node asks `/tela/installer/start` to run the installer as a background process and polls `/tela/installer/status` for phase, percentage, log tail and installed engine status. Downloaded release archives are cached under `ComfyUI/temp/tela-install-cache/` so a retry after a busy-DLL error does not download them again; ComfyUI clears its `temp/` directory on startup.
+
 ## Tela H3 Load Diffusion (`TelaH3LoadDiffusion`)
 
 Checkpoint + engine optimisation config. Output: `TELA_CONFIG`.

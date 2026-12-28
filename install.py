@@ -182,6 +182,39 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
+def temp_cache_dir() -> Path:
+    """Where downloaded release archives are cached.
+
+    Under ComfyUI/temp (cleaned automatically by ComfyUI on startup) so a
+    failed install can be retried without downloading the archive again.
+    """
+    override = os.environ.get("TELA_INSTALL_CACHE_DIR", "").strip()
+    if override:
+        return Path(override)
+    root = PACK_DIR.parent.parent
+    if (root / "custom_nodes").is_dir():
+        return root / "temp" / "tela-install-cache"
+    return Path(tempfile.gettempdir()) / "tela-install-cache"
+
+
+def _cache_archive_name(tag: str, want: str) -> str:
+    safe_tag = re.sub(r"[^A-Za-z0-9._-]+", "_", str(tag or "").strip()) or "release"
+    safe_want = re.sub(r"[^A-Za-z0-9._-]+", "_", str(want or "").strip()) or "tela.zip"
+    return f"{safe_tag}__{safe_want}"
+
+
+def _cached_archive_ok(path: Path, expected_sha256: str = "") -> bool:
+    try:
+        if not path.is_file() or path.stat().st_size <= 0:
+            return False
+        if expected_sha256:
+            return sha256_of(path) == expected_sha256
+        with zipfile.ZipFile(path) as zf:
+            return bool(zf.namelist())
+    except Exception:
+        return False
+
+
 def download_release(cuda: str, dest: Path, version: str = "") -> list[Path]:
     tag = (version or os.environ.get("TELA_RELEASE_TAG") or "").strip()
     if tag:
@@ -192,29 +225,100 @@ def download_release(cuda: str, dest: Path, version: str = "") -> list[Path]:
         log(f"latest Tela release is {tag}")
     want = f"tela-windows-x86_64-{cuda}.zip"
     url = f"{RELEASES_URL}/download/{urllib.parse.quote(tag)}/{want}"
-    log(f"downloading {want} from {url}")
-    with tempfile.TemporaryDirectory(prefix="tela-install-") as td:
-        tmp = Path(td)
+    sums = release_checksums(tag)
+    expected = sums.get(want, "")
+    cache_dir = temp_cache_dir()
+    cache_path = cache_dir / _cache_archive_name(tag, want)
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        log(f"cache folder unavailable ({exc}); using temporary download")
+        cache_path = None
+    archive = None
+    part = None
+    work_td = None
+    if cache_path is not None and cache_path.is_file():
+        if _cached_archive_ok(cache_path, expected):
+            archive = cache_path
+            log(f"using cached {cache_path.name}")
+            if expected:
+                log("sha256 verified (cached archive)")
+            else:
+                log("sha256 checksum not available; using cached archive")
+        else:
+            try:
+                cache_path.unlink()
+            except OSError:
+                pass
+    if archive is None:
+        log(f"downloading {want} from {url}")
+        if cache_path is not None:
+            part = cache_path.with_name(cache_path.name + ".part")
+            download_dest = part
+        else:
+            work_td = tempfile.TemporaryDirectory(prefix="tela-install-")
+            download_dest = Path(work_td.name) / want
         try:
-            archive = http_download(url, tmp / want)
+            archive = http_download(url, download_dest)
         except urllib.error.HTTPError as exc:
+            try:
+                if download_dest.is_file():
+                    download_dest.unlink()
+            except OSError:
+                pass
+            if work_td is not None:
+                work_td.cleanup()
             raise SystemExit(
                 f"could not download {want} for release {tag}: HTTP {exc.code} ({url}). "
                 "Check --version and --cuda (cu134/cu128)."
             )
-        sums = release_checksums(tag)
-        expected = sums.get(want, "")
+        except Exception:
+            try:
+                if download_dest.is_file():
+                    download_dest.unlink()
+            except OSError:
+                pass
+            if work_td is not None:
+                work_td.cleanup()
+            raise
         if expected:
             actual = sha256_of(archive)
             if actual != expected:
+                try:
+                    archive.unlink()
+                except OSError:
+                    pass
+                if work_td is not None:
+                    work_td.cleanup()
                 raise SystemExit(f"SHA256 mismatch for {want}: got {actual}, expected {expected}")
             log("sha256 verified")
         else:
             log("sha256 checksum not available; archive downloaded")
-        log("extracting...")
-        with zipfile.ZipFile(archive) as zf:
-            zf.extractall(tmp / "extracted")
-        return copy_dlls(tmp / "extracted", dest)
+        if cache_path is not None and part is not None:
+            try:
+                os.replace(part, cache_path)
+                archive = cache_path
+                log(f"archive cached in ComfyUI/temp: {cache_path}")
+            except OSError as exc:
+                log(f"could not cache archive ({exc}); using temporary copy")
+    try:
+        with tempfile.TemporaryDirectory(prefix="tela-install-") as td:
+            tmp = Path(td)
+            log("extracting...")
+            with zipfile.ZipFile(archive) as zf:
+                zf.extractall(tmp / "extracted")
+            return copy_dlls(tmp / "extracted", dest)
+    finally:
+        if work_td is not None:
+            try:
+                work_td.cleanup()
+            except Exception:
+                pass
+        if archive is not None and archive.name.endswith(".part"):
+            try:
+                archive.unlink()
+            except OSError:
+                pass
 
 
 def verify(dest: Path) -> None:

@@ -566,6 +566,51 @@ def _state_or_normalized(state):
 # ---------------------------------------------------------------------------
 # prompt task planner
 # ---------------------------------------------------------------------------
+def _clip_prepend_flag(clip, index):
+    """The clip's own prepend flag (legacy join='prepend' included)."""
+    return (bool(clip.get("prepend")) or
+            (str(clip.get("join") or "").strip().lower() == "prepend" and index > 0))
+
+
+def regeneration_seam_modes(state):
+    """Effective (extend_from_prev, prepend) for explicitly regenerated clips.
+
+    Regenerating one clip must keep the seams that existed before:
+    * the clip's own join='extend' and prepend flag stay unchanged;
+    * if the previous clip generated with prepend, the regenerated clip is
+      generated as an extend of that previous take;
+    * if the next clip was generated with join='extend', the regenerated clip
+      is generated with prepend so its tail meets that next clip.
+
+    Returns {prompt_index: (extend_prev, prepend)} for run.mode='regenerate'
+    only.  Non-selected clips are left untouched (their cached takes must not
+    be invalidated by a neighbour's regeneration).
+    """
+    st = state if isinstance(state, dict) else {}
+    run = st.get("run") if isinstance(st.get("run"), dict) else {}
+    if str(run.get("mode") or "").strip().lower() != "regenerate":
+        return {}
+    wanted = {str(x) for x in (run.get("ids") or []) if str(x).strip()}
+    if not wanted:
+        return {}
+    prompts = st.get("prompts") or []
+    out = {}
+    for i, clip in enumerate(prompts):
+        if not isinstance(clip, dict):
+            continue
+        if str(clip.get("id") or "") not in wanted:
+            continue
+        own_extend = str(clip.get("join") or "cut").strip().lower() == "extend"
+        own_prepend = _clip_prepend_flag(clip, i)
+        prev_prepend = (i > 0 and isinstance(prompts[i - 1], dict)
+                        and _clip_prepend_flag(prompts[i - 1], i - 1))
+        next_extend = (i + 1 < len(prompts) and isinstance(prompts[i + 1], dict)
+                       and str(prompts[i + 1].get("join") or "cut").strip().lower() == "extend")
+        out[i] = (bool(own_extend or prev_prepend),
+                  bool(own_prepend or next_extend))
+    return out
+
+
 def plan_timeline_tasks(state, chunk_seconds=None, fps=FPS, overlap_frames=39,
                         validate_extend=True):
     """Flatten timeline state -> exact-duration generation tasks.
@@ -579,10 +624,15 @@ def plan_timeline_tasks(state, chunk_seconds=None, fps=FPS, overlap_frames=39,
     overlap_frames = max(0, min(39, int(overlap_frames if overlap_frames is not None else 39)))
     tasks = []
     chain_id = -1
+    regen_modes = regeneration_seam_modes(st)
     for pi, clip in enumerate(st["prompts"]):
-        extend_prev = (pi > 0 and clip.get("join") == "extend")
-        prepend = (bool(clip.get("prepend")) or
-                   (clip.get("join") == "prepend" and pi > 0))
+        if pi in regen_modes:
+            extend_prev, prepend = regen_modes[pi]
+            extend_prev = pi > 0 and bool(extend_prev)
+        else:
+            extend_prev = (pi > 0 and
+                           str(clip.get("join") or "cut").strip().lower() == "extend")
+            prepend = _clip_prepend_flag(clip, pi)
         first_root = (pi == 0 or not extend_prev)
         if first_root:
             chain_id += 1

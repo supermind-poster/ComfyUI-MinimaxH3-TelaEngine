@@ -3,6 +3,7 @@
 Base TelaEngine nodes (usable without the Studio timeline):
 
 * ``TelaH3LoadDiffusion`` / ``TelaH3LoadLoraStack`` / ``TelaH3Preview``
+* ``TelaH3Preview`` / ``TelaH3EngineInstaller``
 * ``TelaH3Sampler``, ``TelaH3RefinerEncode``, ``TelaH3ContextWindows``,
   ``TelaH3Continue``, ``TelaBasicScheduler``, selectors
 * ``TelaH3LatentInfo``, ``TelaH3SaveAVLatent`` / ``TelaH3LoadAVLatent``
@@ -41,6 +42,10 @@ from .nodes import (
 from .joint_nodes import (
     H3_JOINT_NODE_CLASSES,
     H3_JOINT_NODE_DISPLAY_NAMES,
+)
+from .tela_installer import (
+    TelaH3EngineInstaller,
+    register_routes as register_installer_routes,
 )
 from . import h3studio as _h3studio
 
@@ -86,12 +91,17 @@ def _probe_engine():
 
 _hook_model_unload()
 _probe_engine()
+try:
+    register_installer_routes()  # /tela/installer/*
+except Exception:
+    pass
 
 _BASE_NODES = {
     "TelaH3LatentInfo": TelaH3LatentInfo,
     "TelaH3LoadDiffusion": TelaH3LoadDiffusion,
     "TelaH3LoadLoraStack": TelaH3LoadLoraStack,
     "TelaH3Preview": TelaH3Preview,
+    "TelaH3EngineInstaller": TelaH3EngineInstaller,
     "TelaH3RefinerEncode": TelaH3RefinerEncode,
     "TelaH3Sampler": TelaH3Sampler,
     "TelaBasicScheduler": TelaBasicScheduler,
@@ -105,6 +115,7 @@ _BASE_NODES = {
 
 _BASE_DISPLAY_NAMES = {
     "TelaH3Preview": "Tela H3 Preview",
+    "TelaH3EngineInstaller": "Tela H3 Engine Installer",
     "TelaH3RefinerEncode": "Tela H3 2K IC Refiner Encode",
     "TelaH3LoadDiffusion": "Tela H3 Load Diffusion",
     "TelaH3LoadLoraStack": "Tela H3 Load LoRA Stack",
