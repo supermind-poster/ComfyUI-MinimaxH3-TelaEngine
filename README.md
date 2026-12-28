@@ -7,7 +7,7 @@ MiniMax H3 in ComfyUI: the **Tela C++/CUDA engine** inside the normal graph, the
 - TelaEngine nodes run with or without H3 Studio.
 - H3 Studio is the `h3studio/` subpackage included in this pack.
 - Real ComfyUI screenshots of the nodes live in [`docs/nodes/`](docs/nodes/).
-- Full field-by-field tooltips: [`docs/NODES.md`](docs/NODES.md). Studio UI guide: [`h3studio/README.md`](h3studio/README.md).
+- Full field-by-field tooltips: [`docs/NODES.md`](docs/NODES.md). Studio UI guide: [`docs/H3STUDIO.md`](docs/H3STUDIO.md).
 
 ## Install
 
@@ -88,7 +88,7 @@ H3StudioTimeline -> H3StudioPlanConditioning -> H3StudioPlanSampler
 
 - `nodes.py` — core Tela nodes (loaders, sampler, preview, scheduler, selectors, latent save/load, refiner encode).
 - `joint_core.py`, `joint_nodes.py` — independent refine nodes.
-- `h3studio/` — H3 Studio timeline, planner/sampler/decoder nodes, web UI, workflows and tests.
+- `h3studio/` — H3 Studio timeline, planner/sampler/decoder nodes, web UI and workflows.
 - `docs/nodes/` — node screenshots.
 - `docs/NODES.md` — full tooltip-level reference.
 - `workflows/` — ready workflows.

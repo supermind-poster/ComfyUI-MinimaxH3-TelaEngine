@@ -9,3 +9,6 @@ __pycache__/
 # Local tests / test scripts (not published)
 tests/
 h3studio/tests/
+
+# Local-only instructions/docs/dev files (never published)
+.local/

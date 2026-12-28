@@ -1,19 +1,19 @@
 # H3 Studio
 
-[English](README.md) | **Русский**
+[English](H3STUDIO.md) | **Русский**
 
 H3 Studio — аддон-таймлайн внутри `ComfyUI-TelaEngine` (`h3studio/`). Позволяет собрать многосегментный таймлайн MiniMax H3, генерировать его посегментно, смотреть превью тейков и собирать финальный MP4.
 
 - Базовые ноды TelaEngine (лоадеры, сэмплер, refine, joint render и т.д.) описаны в [README пака](../README.ru.md).
-- Скриншоты нод лежат в [`../docs/nodes/`](../docs/nodes/); редактор целиком показан ниже.
+- Скриншоты нод лежат в [`nodes/`](nodes/); редактор целиком показан ниже.
 
-![Редактор H3 Studio: таймлайн, превью, инспектор Prompt & Cast](../docs/ui/editor.png)
+![Редактор H3 Studio: таймлайн, превью, инспектор Prompt & Cast](ui/editor.png)
 
-## Установка и запуск
+## Файлы
 
 Отдельно ставить не нужно: аддон загружается через `ComfyUI-TelaEngine/__init__.py`; после обновления пака перезапусти ComfyUI. Готовые воркфлоу лежат в `h3studio/workflows/` и синхронизированы в `ComfyUI/user/default/workflows/` (базовые TelaEngine-воркфлоу — в `../workflows/`). В каждом Tela-воркфлоу есть нода **Tela H3 Engine Installer**: нажми в ней **Install Tela** или **--force reinstall**, чтобы скачать/обновить движок с видимым прогрессом (терминал не нужен; см. README пака).
 
-## Ноды Studio
+## Файлы
 
 | Нода | Назначение | Входы -> Выходы |
 |---|---|---|
@@ -26,7 +26,7 @@ H3 Studio — аддон-таймлайн внутри `ComfyUI-TelaEngine` (`h3
 | **H3 Decode Takes** (`H3DecodeTakes`) | Декодирует latent-бандлы в MP4-тейки + `.mctx` sidecar'ы (чанками для upscale-бандлов). | **Входы:** `sequence`; опционально `vae`, `audio_vae`, `model`, `clip`, `color_lock`, `tela`, `preview`, `crf`, `window_seconds` **Выходы:** `sequence`, `count`, `plan` |
 | **H3 AutoCut** (`H3AutoCut`) | Собирает тейки в финальный бесшовный MP4, имена берёт из плана Timeline. | **Входы:** `sequence`, `plan`, `crf`; опционально `output` (`final` / `upscale_final`), `level_lock*`, `crossfade*`, `audio_declick` **Выход:** `path` |
 
-## Типичный воркфлоу
+## Файлы
 
 ```text
 H3StudioTimeline -> H3StudioPlanConditioning -> H3StudioPlanSampler
@@ -35,8 +35,7 @@ Stage 2:
 H3StudioPlanUpsampler -> H3DecodeTakes -> H3AutoCut
 ```
 
-
-## Таймлайн кратко
+## Файлы
 
 - **Дорожка промптов:** клипы идут без пропусков с кадра 0. На панели: `+ Cut`, `+ Extend`, `+ Prepend`, `Split`, `Delete`. Геометрия extend-цепочек проверяется прямо в редакторе: root/cut-клипы прилипают к сетке H3 `17k+5`, extend-клипы — к блокам `51` кадр (`39f pin + 51k общая AV-сетка`); старые таймлайны с произвольными extend-длительностями чинятся автоматически, показывая новые длины и статус. Стыки extend используют **soft hold** (`mask_ramp_frames=10`, `mask_ramp_edge=0.4`, `mask_hold=0`): первые 26 кадров 39-кадрового контекста остаются закреплёнными, последние 13 кадров частично перерисовываются и отдаются как переход (заменяя последние 13 кадров родителя), а звук получает 8-тиковый half-cosine release ramp перед стыком — поэтому и картинка, и звук переходят в следующий сегмент плавно, без жёсткого скачка. `Delete` и `Delete track` спрашивают подтверждение перед удалением. `Undo` / `Redo` (или `Ctrl+Z` / `Ctrl+Y` в редакторе) откатывают до 80 последних изменений таймлайна, включая удалённые сегменты и удалённые IC Audio-дорожки. Вставка между клипами — зелёный `+` в полосе над дорожкой; `+` перед первым клипом добавляет новый первый сегмент (существующие сдвигаются вправо, длительности не меняются). В диалоге вставки показываются кадры и секунды.
 - **Правка клипа:** тело клипа — перетаскивание/сортировка, края — тримминг; `Trim` включает ripple-тримминг: при правке выбранного клипа меняется только его длина, все остальные клипы сохраняют свои длины, а следующие за ним сдвигаются по таймлайну (общая длина меняется). `Lock length` запрещает тримминг; `Lock` (кнопка на панели, `Lock segment` во вкладке промпта или правый клик) защищает сегмент от обрезки, переноса/сортировки, split и удаления до снятия блокировки; `Magnet` прилипает к краям сегментов, плейхеду, концам таймлайна и 0. Правый клик — меню промпта/удаления.
@@ -50,7 +49,7 @@ H3StudioPlanUpsampler -> H3DecodeTakes -> H3AutoCut
 - **Длинные сегменты и VRAM:** один prompt-клип остаётся одним таском. В Studio Tela-воркфлоу нода `Tela H3 Context Windows` базовой стадии (та, что идёт в `H3StudioPlanSampler.tela`) стоит в `type=single_pass`: посегментные задачи сохраняются, но внутри сегмента чанкинга нет (каждый сегмент — один полный single-pass; может потребоваться больше VRAM). В upscale/refiner-цепочках Tela остаются окна `obvpm` 5s/1.25s.
 - **Стадии и апскейл:** Stage 1 генерирует базовые тейки (`Generate selected` / `Regenerate selected`). Stage 2 — один переключатель на карточке ноды таймлайна рядом с `Open Editor` (`Upscale: OFF / ON`): он переключает булев выход `upscale` (3-й выход `H3StudioTimeline`), подключённый к `H3StudioGroupMute` внутри Frame Stage 2 (визуальная рамка-группа, не сабграф). `H3StudioGroupMute` переводит все ноды своей рамки в `Never` (mute), пока значение говорит OFF, и восстанавливает только те ноды, которые заглушил сам; хардкода байпаса по нодам нет. Режим задаёт воркфлоу: `tela_h3_*` — `2k`, `tela_h3_*_2k_ic` — `2k_ic`. Пока Upscale OFF, нода в байпасе и воркфлоу идёт только по базовому пути; пока ON — выполняется refine по уже сгенерированным базовым тейкам (без базового сэмплинга; при нехватке базовых тейков — понятная ошибка). Tela-воркфлоу разложены по трём Frame (визуальные группы, не сабграфы): `1 - Model load`, `2 - Stage 1 - Base generation`, `3 - Stage 2 - Upscale (bypass toggle)`; в core-воркфлоу первые два. В Tela-воркфлоу два refiner-конфига LoRA (`tela` для 2k и `tela_2k_ic` для 2k_ic). Core-воркфлоу `h3_*` остаются чисто core, без апскейла.
 
-## Файлы проекта
+## Файлы
 
 Каждый запуск создаёт нумерованный снимок `output/<project_name>/project_NNN.json` (состояние таймлайна, настройки, статусы/план тасков, манифест превью). Номер `NNN` общий для `final_NNN.mp4` и `refined_final_NNN.mp4` этого запуска. Структура проекта создаётся автоматически:
 
@@ -68,20 +67,10 @@ output/<project_name>/
 
 Stage 1 кладёт preps/latents/conds/segment videos в `stage_one`, Stage 2 — в `stage_two`. При наличии обрезок сэмплер пишет `output/<project_name>/stage_one/_preps/_take_cuts.json`; `H3DecodeTakes` читает его и выдаёт obvpm-совместимые строки обрезки (`path @ enter..exit`) для финальной сборки, а проекты без обрезок сохраняют обычные строки путей. HTTP-маршруты Studio — под `/h3studio/timeline/*` (`project`, `preview`, `upload`, `media`, `media_info`, `delete_take`, `restore_take` и т.д.).
 
-## Файлы и тесты
+## Файлы
 
 - `nodes_timeline.py` — планировщик, conditioning, sampler, ControlNet loader, plan upsampler (core/Tela, 2K / 2K IC / 2K AddGuide) и маршруты проекта.
 - `timeline_model.py`, `extend.py`, `grid.py` — состояние таймлайна, геометрия и аудио-хелперы.
 - `web/h3_timeline.js` — редактор таймлайна, мини-таймлайн на карточке ноды, редактор промпта и превью.
 - `workflows/` — готовые Studio-воркфлоу.
-- `README.md` — английская версия этого файла.
-
-Тесты запускаются из папки пака Python'ом ComfyUI (GPU не нужен):
-
-```powershell
-python -X utf8 h3studio/tests/test_timeline.py
-python -X utf8 h3studio/tests/test_tela.py
-python -X utf8 h3studio/tests/test_refine.py
-python -X utf8 h3studio/tests/test_lazy_prep.py
-node --check h3studio/web/h3_timeline.js
-```
+- `H3STUDIO.md` — английская версия этого файла.

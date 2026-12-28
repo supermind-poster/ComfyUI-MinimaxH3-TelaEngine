@@ -7,7 +7,7 @@ MiniMax H3 в ComfyUI: движок **Tela C++/CUDA** прямо внутри о
 - Ноды TelaEngine работают как с H3 Studio, так и без неё.
 - H3 Studio — подпакет `h3studio/` внутри этого пака.
 - Реальные скриншоты нод из ComfyUI лежат в [`docs/nodes/`](docs/nodes/).
-- Полные подсказки по каждому полю: [`docs/NODES.md`](docs/NODES.md). Руководство по интерфейсу Studio: [`h3studio/README.ru.md`](h3studio/README.ru.md).
+- Полные подсказки по каждому полю: [`docs/NODES.md`](docs/NODES.md). Руководство по интерфейсу Studio: [`docs/H3STUDIO.ru.md`](docs/H3STUDIO.ru.md).
 
 ## Установка
 
@@ -88,7 +88,7 @@ H3StudioTimeline -> H3StudioPlanConditioning -> H3StudioPlanSampler
 
 - `nodes.py` — базовые ноды Tela (лоадеры, сэмплер, превью, планировщик, селекторы, save/load латента, refiner encode).
 - `joint_core.py`, `joint_nodes.py` — независимые ноды refine.
-- `h3studio/` — таймлайн H3 Studio, планировщик/сэмплер/декодер, веб-интерфейс, воркфлоу и тесты.
+- `h3studio/` — таймлайн H3 Studio, планировщик/сэмплер/декодер, веб-интерфейс и воркфлоу.
 - `docs/nodes/` — скриншоты нод.
 - `docs/NODES.md` — подробный справочник по полям.
 - `workflows/` — готовые воркфлоу.
